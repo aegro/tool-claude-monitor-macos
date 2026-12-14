@@ -608,8 +608,222 @@ async function loginFeitoDepoisLevaASessaoParaAPastaPropria() {
   assert.deepStrictEqual(trocas, [['principal', 'saiu-do-claude']]);
 }
 
+const ARQ_DA_THREAD = (amb, nome) => path.join(amb.home, '.estado', 't3-threads', `${nome}.json`);
+const lerThread = (amb, nome) => JSON.parse(fs.readFileSync(ARQ_DA_THREAD(amb, nome), 'utf8'));
+
+function logarEmail(amb, conta, email, accountUuid, organizationUuid) {
+  const dir = conta === 'principal' ? amb.casa : path.join(amb.home, conta);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: email, accountUuid, organizationUuid } }));
+}
+
+async function threadDoT3GravaAContaNaAberturaEEmCadaTroca() {
+  const amb = ambiente({ limitadas: 'principal', extra: { T3CODE_THREAD_ID: 'mcp:thread-1' } });
+  logarEmail(amb, 'principal', 'a@aegro.com.br', 'ua', 'oa');
+  logarEmail(amb, 'segunda', 'b@aegro.com.br', 'ub', 'ob');
+  const sessao = crypto.randomUUID();
+  const s = iniciar(amb, [`--session-id=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  const aberta = lerThread(amb, 'mcp_thread-1');
+  assert.strictEqual(aberta.versao, 1);
+  assert.strictEqual(aberta.thread, 'mcp:thread-1');
+  assert.strictEqual(aberta.conta, 'principal');
+  assert.strictEqual(aberta.nome, 'Principal');
+  assert.strictEqual(aberta.email, 'a@aegro.com.br');
+  assert.strictEqual(aberta.chave, 'ua:oa');
+  assert.strictEqual(aberta.sessao, sessao);
+  assert.strictEqual(aberta.fim, null);
+  assert.strictEqual(aberta.pid, s.filho.pid);
+  await esperarMs(30);
+
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  assert.strictEqual(resultado.result, 'ok de segunda');
+  const trocada = lerThread(amb, 'mcp_thread-1');
+  assert.strictEqual(trocada.conta, 'segunda');
+  assert.strictEqual(trocada.nome, 'Segunda');
+  assert.strictEqual(trocada.email, 'b@aegro.com.br');
+  assert.strictEqual(trocada.chave, 'ub:ob');
+  assert.ok(trocada.desde > aberta.desde, 'a hora em que a thread passou à conta nova muda');
+  assert.strictEqual(trocada.sessao, sessao);
+
+  s.filho.stdin.end();
+  await s.saida;
+  const final = lerThread(amb, 'mcp_thread-1');
+  assert.strictEqual(final.conta, 'segunda');
+  assert.ok(final.fim >= final.desde, 'o roteador marca a hora em que saiu');
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(ARQ_DA_THREAD(amb, 'x'))), ['mcp_thread-1.json']);
+}
+
+async function semThreadDoT3NadaEGravado() {
+  const amb = ambiente();
+  const s = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.ok(!fs.existsSync(path.join(amb.home, '.estado', 't3-threads')));
+}
+
+async function arquivosVelhosDeThreadsSaemNaAbertura() {
+  const amb = ambiente({ extra: { T3CODE_THREAD_ID: 'thread-nova' } });
+  const dir = path.join(amb.home, '.estado', 't3-threads');
+  fs.mkdirSync(dir, { recursive: true });
+  const velho = path.join(dir, 'velha.json');
+  const recente = path.join(dir, 'recente.json');
+  fs.writeFileSync(velho, '{}');
+  fs.writeFileSync(recente, '{}');
+  const antigo = new Date(Date.now() - 61 * 24 * 3600 * 1000);
+  fs.utimesSync(velho, antigo, antigo);
+  const s = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['recente.json', 'thread-nova.json']);
+}
+
+async function threadDoT3SegueAContaQueEntrouNoClaude() {
+  const { p } = proxyEmProcesso({ principal: 'principal', contas: { principal: { nome: 'Principal' }, segunda: { nome: 'Segunda' } }, rota: ['principal', 'segunda'] });
+  const { PublicadorDeThread, arquivoDaThread } = require('../lib/t3-thread');
+  p.threadT3 = new PublicadorDeThread('mcp:no-claude');
+  p.emTurno = true;
+  p.publicarContaDaThread();
+  assert.strictEqual(JSON.parse(fs.readFileSync(arquivoDaThread('mcp:no-claude'), 'utf8')).conta, 'principal');
+  fs.writeFileSync(path.join(HOME_EM_PROCESSO, 'config.json'), JSON.stringify({ principal: 'segunda', contas: { principal: { nome: 'Principal' }, segunda: { nome: 'Segunda' } }, rota: ['principal', 'segunda'] }));
+  p.aposFimDeTurno();
+  const depois = JSON.parse(fs.readFileSync(arquivoDaThread('mcp:no-claude'), 'utf8'));
+  assert.strictEqual(depois.conta, 'segunda');
+  assert.strictEqual(depois.nome, 'Segunda');
+}
+
+const TRES_CONTAS = { principal: 'principal', contas: { principal: {}, segunda: {}, terceira: {} }, rota: ['principal', 'segunda', 'terceira'] };
+
+function publicadores(thread, ...pids) {
+  fs.writeFileSync(path.join(HOME_EM_PROCESSO, 'config.json'), JSON.stringify(TRES_CONTAS));
+  const contas = require('../lib/contas');
+  const { PublicadorDeThread, arquivoDaThread } = require('../lib/t3-thread');
+  const arquivo = arquivoDaThread(thread);
+  return { contas, arquivo, ler: () => JSON.parse(fs.readFileSync(arquivo, 'utf8')), lista: pids.map((pid) => new PublicadorDeThread(thread, { pid })) };
+}
+
+function routerAntigoQueSaiNaoEncerraOArquivoDoNovo() {
+  const { ler, lista: [antigo, novo] } = publicadores('saida-do-antigo', 1, 2);
+  antigo.atualizar({ conta: 'segunda' });
+  novo.atualizar({ conta: 'terceira' });
+  antigo.encerrar();
+  assert.deepStrictEqual([ler().conta, ler().pid, ler().fim], ['terceira', 2, null]);
+}
+
+function routerVivoRetomaOArquivoQueOutroGravou() {
+  const { ler, lista: [vivo, outro] } = publicadores('retomada', 1, 2);
+  vivo.atualizar({ conta: 'segunda' }, 1000);
+  outro.atualizar({ conta: 'terceira' });
+  outro.encerrar();
+  vivo.atualizar({ conta: 'segunda' });
+  assert.deepStrictEqual([ler().conta, ler().pid, ler().fim, ler().desde], ['segunda', 1, null, 1000]);
+}
+
+function routerQueEstaSaindoNaoTomaOArquivoDeOutro() {
+  const { p } = proxyEmProcesso(TRES_CONTAS);
+  const { ler, lista: [antigo, novo] } = publicadores('fim-atrasado', 1, 2);
+  antigo.atualizar({ conta: 'segunda' });
+  novo.atualizar({ conta: 'terceira' });
+  p.threadT3 = antigo;
+  p.emTurno = true;
+  for (const sinal of ['hostEncerrou', 'encerrando']) {
+    p.hostEncerrou = false;
+    p.encerrando = false;
+    p[sinal] = true;
+    p.aposFimDeTurno();
+    assert.deepStrictEqual([ler().conta, ler().pid], ['terceira', 2], sinal);
+  }
+}
+
+async function gravacaoQueFalhaETentadaDeNovo() {
+  const { contas, ler, lista: [p] } = publicadores('disco-cheio', 1);
+  p.atualizar({ conta: 'segunda' });
+  await comDubles(contas, { log() {}, escreverJson() { throw new Error('ENOSPC'); } }, async () => p.atualizar({ conta: 'terceira' }));
+  assert.strictEqual(ler().conta, 'segunda');
+  p.atualizar({ conta: 'terceira' });
+  assert.strictEqual(ler().conta, 'terceira');
+}
+
+async function claudeAutoAbertoDeDentroDaThreadNaoGrava() {
+  const amb = ambiente({ limitadas: 'principal', extra: { T3CODE_THREAD_ID: 'mcp:pai' } });
+  const s = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.enviar(usuario('oi'));
+  await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+  const marcas = lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.marca);
+  assert.deepStrictEqual(marcas, ['mcp:pai', 'mcp:pai']);
+
+  const antes = fs.readFileSync(ARQ_DA_THREAD(amb, 'mcp_pai'), 'utf8');
+  amb.env.CLAUDE_AUTO_THREAD_T3 = marcas[0];
+  const filho = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  filho.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await filho.esperar((m) => m.type === 'control_response');
+  filho.filho.stdin.end();
+  await filho.saida;
+  assert.strictEqual(fs.readFileSync(ARQ_DA_THREAD(amb, 'mcp_pai'), 'utf8'), antes);
+
+  const { publicadorDaThreadAtual } = require('../lib/t3-thread');
+  assert.ok(publicadorDaThreadAtual({ T3CODE_THREAD_ID: 'outra', CLAUDE_AUTO_THREAD_T3: 'mcp:pai' }), 'outra thread grava a dela');
+}
+
+async function identidadeDaPrincipalNaPastaPropriaSaiDaPasta() {
+  const amb = ambiente({ extra: { T3CODE_THREAD_ID: 'pasta-propria' } });
+  logarEmail(amb, 'principal', 'sessao@aegro.com.br', 'us', 'os');
+  const propria = path.join(amb.home, 'principal');
+  fs.mkdirSync(propria, { recursive: true });
+  fs.writeFileSync(path.join(propria, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'sessao@aegro.com.br', accountUuid: 'us', organizationUuid: 'os' } }));
+  const s = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  logarEmail(amb, 'principal', 'terminal@fora.com', 'ut', 'ot');
+  s.enviar(usuario('oi'));
+  await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+  const registro = lerThread(amb, 'pasta-propria');
+  assert.deepStrictEqual([registro.conta, registro.email, registro.chave], ['principal', 'sessao@aegro.com.br', 'us:os']);
+}
+
+function loginNovoNaMesmaContaRegravaOEmail() {
+  const { ler, lista: [p] } = publicadores('relogin', 1);
+  const dir = path.join(HOME_EM_PROCESSO, 'segunda');
+  fs.mkdirSync(dir, { recursive: true });
+  const logar = (email) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: email, accountUuid: 'u', organizationUuid: 'o' } }));
+  logar('antes@aegro.com.br');
+  p.atualizar({ conta: 'segunda' }, 1000);
+  logar('depois@aegro.com.br');
+  p.atualizar({ conta: 'segunda' }, 2000);
+  assert.deepStrictEqual([ler().email, ler().desde, ler().em], ['depois@aegro.com.br', 1000, 2000]);
+}
+
+function configQuebradaNoMeioDaSessaoNaoDerrubaORouter() {
+  const { p } = proxyEmProcesso(TRES_CONTAS);
+  const { lista: [publicador] } = publicadores('config-quebrada', 1);
+  p.threadT3 = publicador;
+  p.emTurno = true;
+  fs.writeFileSync(path.join(HOME_EM_PROCESSO, 'config.json'), JSON.stringify({ rota: {} }));
+  p.aposFimDeTurno();
+}
+
+function arquivoDaThreadEPrivadoENaoSaiDaPasta() {
+  const { arquivo, lista: [p] } = publicadores('../../fora/..:x', 1);
+  p.atualizar({ conta: 'segunda' });
+  const { dirDasThreads } = require('../lib/t3-thread');
+  assert.strictEqual(arquivo, path.join(dirDasThreads(), '.._.._fora_.._x.json'));
+  assert.strictEqual(fs.statSync(arquivo).mode & 0o777, 0o600);
+}
+
 (async () => {
-  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria];
+  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria, threadDoT3GravaAContaNaAberturaEEmCadaTroca, semThreadDoT3NadaEGravado, arquivosVelhosDeThreadsSaemNaAbertura, threadDoT3SegueAContaQueEntrouNoClaude, routerAntigoQueSaiNaoEncerraOArquivoDoNovo, routerVivoRetomaOArquivoQueOutroGravou, routerQueEstaSaindoNaoTomaOArquivoDeOutro, gravacaoQueFalhaETentadaDeNovo, claudeAutoAbertoDeDentroDaThreadNaoGrava, identidadeDaPrincipalNaPastaPropriaSaiDaPasta, loginNovoNaMesmaContaRegravaOEmail, configQuebradaNoMeioDaSessaoNaoDerrubaORouter, arquivoDaThreadEPrivadoENaoSaiDaPasta];
   let falhas = 0;
   for (const cenario of cenarios) {
     try {

@@ -71,6 +71,26 @@ Em stream-json, cada `rate_limit_event` que o `claude` emite (os números de lim
 
 Cada troca vai para `~/.claude-accounts/.estado/trocas.jsonl`, para o log `claude-auto.log` e vira notificação, com o nome das contas, o motivo e a hora em que a anterior volta: “Trocou para Thomas (Max)” e “Thomas (Aegro) bateu o limite de 5h. Volta às 18:59.” A volta para a preferida diz “Voltou para …”, e a troca dos agentes acrescenta “Os agentes seguiram junto.”
 
+## Conta de cada thread do T3
+
+Quem roda várias contas ao mesmo tempo precisa saber em qual delas cada thread do T3 está gastando. O T3 passa o id da thread no ambiente do `claude` (`T3CODE_THREAD_ID`), e o `claude-auto` grava, por thread, um arquivo pequeno em `~/.claude-accounts/.estado/t3-threads/<id da thread com [^A-Za-z0-9._-] trocado por _>.json` (modo 0600, gravado por arquivo temporário e `rename`). O T3 e a UI dele só leem.
+
+| chave | conteúdo |
+| --- | --- |
+| `versao` | `1` |
+| `thread` | id da thread do T3 |
+| `conta` | id da conta no Monitor; é a chave de `uso.json` e de `ao-vivo/<conta>.json` |
+| `nome` | nome da conta na config (`contas.<id>.nome`) |
+| `email` | e-mail do login da conta, ou `null` |
+| `chave` | `accountUuid:organizationUuid` do login, ou `null`; é o `conta` dos arquivos de `ao-vivo` |
+| `sessao` | uuid da sessão do claude no momento, ou `null` |
+| `desde` | epoch ms em que a thread passou a gastar essa conta |
+| `em` | epoch ms da última gravação |
+| `fim` | epoch ms em que o `claude-auto` saiu, ou `null` |
+| `pid` | pid do `claude-auto` |
+
+A gravação acontece na abertura, depois de toda troca de conta e no fim de cada turno, que reconfere a conta que a sessão gasta de fato (aberta no `~/.claude`, é a que está lá agora). A identidade (`email` e `chave`) sai do login da pasta em que a sessão roda, quando ela tem uma. Só regrava quando `conta`, `email`, `chave` ou `sessao` mudam ou quando o arquivo no disco é de outro `pid`, e marca `fim` ao sair só se o arquivo ainda é dele. Um `claude-auto` que está saindo não toma o arquivo de outro, e o aberto de dentro da própria thread (um script que o `claude` rodou) não grava: o filho recebe `CLAUDE_AUTO_THREAD_T3` com o id da thread. Arquivos com mais de 60 dias saem na abertura de uma sessão. Sem `T3CODE_THREAD_ID` (terminal, VS Code, `-p`) não grava nada.
+
 ## Troca no `claude agents`
 
 O daemon dos agentes sempre usa o login de `~/.claude`. Cada conta extra precisa de um login só para agentes, separado do login do terminal:

@@ -37,6 +37,22 @@ function sessoesDaMesmaThread(sessionId) {
     ORDER BY p.updated_at DESC`);
 }
 
+function abertaPorRunSemContexto(sessionId) {
+  try {
+    return consultar(`
+      SELECT 1 AS fresca
+      FROM orchestration_v2_projection_provider_threads p
+      JOIN orchestration_v2_projection_runs r
+        ON r.thread_id = p.thread_id
+       AND (r.provider_thread_id = p.provider_thread_id OR r.ordinal = p.first_run_ordinal)
+      WHERE json_extract(p.payload_json, '$.nativeThreadRef.nativeId') = '${sessionId}'
+        AND json_extract(r.payload_json, '$.freshContext') = 1
+      LIMIT 1`).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function dirDoProjeto(cwd) {
   return path.join(contas.DIR_PRINCIPAL, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
 }
@@ -62,6 +78,10 @@ function retomarThreadT3(args, cwd = process.cwd()) {
     }
     const anterior = linhas.find((l) => l.sessao && l.sessao !== nova && UUID.test(l.sessao) && transcricaoExiste(cwd, l.sessao));
     if (!anterior) return args;
+    if (abertaPorRunSemContexto(nova)) {
+      contas.log(`t3: sessão nova ${nova} pedida sem o contexto anterior; não retoma ${anterior.sessao}`);
+      return args;
+    }
     contas.log(`t3: thread com sessão nova ${nova}; retomando o histórico de ${anterior.sessao}`);
     return [...semFlagsDeSessao(args), `--resume=${anterior.sessao}`, '--fork-session', `--session-id=${nova}`];
   } catch (e) {

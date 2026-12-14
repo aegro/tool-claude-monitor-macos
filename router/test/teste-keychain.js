@@ -227,6 +227,55 @@ const testes = {
     assert.strictEqual(troca.mudou, true);
     assert.strictEqual(agentes.provaAdiada(agentes.loginGuardado('segunda')), false);
   },
+  async loginRenovadoFicaGuardadoMesmoSemRespostaDoPerfil() {
+    cenarioDoSnapshotVencido({ renovacao: 'renova' });
+    const original = global.fetch;
+    global.fetch = async (_url, { headers }) => {
+      if (headers.Authorization === 'Bearer token-segunda') throw new Error('network down');
+      return { ok: true, status: 200, json: async () => ({ account: { uuid: 'u-principal' }, organization: { uuid: 'o-principal' } }) };
+    };
+    try {
+      const erro = await trocaFalha(() => agentes.trocarSlot('segunda', 'manual'));
+      assert.strictEqual(erro.tipo, 'sem-conferencia');
+    } finally {
+      global.fetch = original;
+    }
+    assert.strictEqual(tokenNoSlot(), 'token-principal');
+    assert.strictEqual(JSON.parse(itemDe(usuario, servicoDaSegunda)).claudeAiOauth.refreshToken, 'r2-novo');
+    assert.strictEqual(agentes.loginGuardado('segunda').invalidoEm, undefined);
+    assert.deepStrictEqual(itensDeProva(), []);
+  },
+  async cliQueSaiBemSemRenovarNemRecusarSoAdia() {
+    cenarioDoSnapshotVencido({ renovacao: 'nada' });
+    const erro = await trocaFalha(() => comPerfis(() => agentes.trocarSlot('segunda', 'manual')));
+    assert.strictEqual(erro.tipo, 'sem-conferencia');
+    assert.strictEqual(agentes.loginGuardado('segunda').invalidoEm, undefined);
+    assert.ok(agentes.provaAdiada(agentes.loginGuardado('segunda')));
+    assert.deepStrictEqual(notificacoes.map((n) => n.titulo), ['Claude: agents login not renewed']);
+    assert.strictEqual(tokenNoSlot(), 'token-principal');
+  },
+  async provaEsquecidaDeUmProcessoMortoEhApagada() {
+    cenarioDoSnapshotVencido({ renovacao: 'renova' });
+    const velha = path.join(contas.DIR_ESTADO, 'prova', 'segunda-velha');
+    fs.mkdirSync(velha, { recursive: true });
+    const antiga = new Date(Date.now() - 3600000);
+    fs.utimesSync(velha, antiga, antiga);
+    fs.writeFileSync(process.env.FAKE_KEYCHAIN, JSON.stringify(keychain().concat({ conta: usuario, servico: contas.servicoDoDir(velha), texto: loginDaSegundaVencido })));
+    await comPerfis(() => agentes.trocarSlot('segunda', 'manual'));
+    assert.deepStrictEqual(itensDeProva(), []);
+    assert.deepStrictEqual(pastasDeProva(), []);
+  },
+  async keychainQueNaoRespondeNaoContaComoSlotSemLogin() {
+    cenarioDoSnapshotVencido({ renovacao: 'renova' });
+    process.env.FAKE_SECURITY_TRAVADO = '1';
+    try {
+      for (let i = 0; i < 4; i++) assert.strictEqual((await comPerfis(() => agentes.vigiar())).acao, 'sem-leitura-do-slot');
+    } finally {
+      delete process.env.FAKE_SECURITY_TRAVADO;
+    }
+    assert.strictEqual(estadoDosAgentes().slotSemLogin, undefined);
+    assert.deepStrictEqual(notificacoes, []);
+  },
   async aberturaDeSessaoNaoRenovaNemCarregaOSnapshotVencido() {
     cenarioDoSnapshotVencido({ renovacao: 'renova', preferida: 'segunda' });
     const antes = keychain();
@@ -281,6 +330,11 @@ const testes = {
     assert.deepStrictEqual(notificacoes.map((n) => n.titulo), ['Claude: agents login is another account']);
     await comPerfis(() => agentes.vigiar());
     assert.strictEqual(notificacoes.length, 1);
+    const girado = JSON.stringify({ mcpOAuth: mcp, claudeAiOauth: { accessToken: 'token-segunda', refreshToken: 'r10', expiresAt: daqui } });
+    fs.writeFileSync(process.env.FAKE_KEYCHAIN, JSON.stringify([{ conta: usuario, servico: agentes.SERVICO_SLOT, texto: girado }]));
+    await comPerfis(() => agentes.vigiar());
+    assert.strictEqual(notificacoes.length, 1);
+    assert.strictEqual(agentes.contaRealVistaNoSlot(), 'segunda');
   },
   async loginDoSlotRecusadoVencidoOuVivo() {
     const paradas = [{ motivo: 'auth', quando: Date.now() - 1000 }];

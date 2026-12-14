@@ -94,6 +94,10 @@ function envDaRenovacao(dir) {
   return env;
 }
 
+function semSegredo(texto) {
+  return String(texto).replace(/sk-ant-[A-Za-z0-9_-]+/g, '[redacted]').replace(/[A-Za-z0-9_\-+/=.]{40,}/g, '[redacted]');
+}
+
 function rodarUsage(dir, { prazoMs = PRAZO_MS, treguaMs = 5000, comando = null } = {}) {
   fs.mkdirSync(DIR_DE_TRABALHO, { recursive: true });
   const args = ['-p', '/usage', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', 'project'];
@@ -113,7 +117,7 @@ function rodarUsage(dir, { prazoMs = PRAZO_MS, treguaMs = 5000, comando = null }
     filho.stdout.on('data', (d) => {
       saida = (saida + d).slice(-400);
     });
-    const ultimaLinha = () => (erro.trim() || saida.trim()).split('\n').pop().trim().slice(0, 200);
+    const ultimaLinha = () => semSegredo((erro.trim() || saida.trim()).split('\n').pop().trim()).slice(0, 200);
     let fim = false;
     let saiuCom = null;
     let relogioDoFecho = null;
@@ -132,7 +136,7 @@ function rodarUsage(dir, { prazoMs = PRAZO_MS, treguaMs = 5000, comando = null }
     const pelaSaida = () => {
       if (estourou) terminar({ ok: false, erro: 'the CLI took too long' });
       else if (saiuCom === 0) terminar({ ok: true, saida: ultimaLinha() || null });
-      else terminar({ ok: false, erro: erro.trim().split('\n').pop() || `the CLI exited with ${saiuCom}` });
+      else terminar({ ok: false, erro: semSegredo(erro.trim().split('\n').pop()) || `the CLI exited with ${saiuCom}` });
     };
     const sinalizar = (sinal) => {
       try {
@@ -260,6 +264,7 @@ module.exports = {
   sessoesVivasNaPasta,
   inicioDoProcesso,
   rodarUsage,
+  semSegredo,
   envDaRenovacao,
   renovarParadas,
   lerRenovacoes,

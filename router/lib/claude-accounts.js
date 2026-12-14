@@ -173,6 +173,10 @@ async function statusDosAgentes() {
     linhas.push([id, contas.identidade(id, cfg).email || 'not logged in', pronta]);
   }
   console.log(tabela(linhas));
+  const real = agentes.contaRealVistaNoSlot();
+  if (real !== undefined && real !== noSlot) {
+    console.log(`\nthe ~/.claude login belongs to ${real || 'an account outside the queue'}, not ${noSlot}: run /login in a session in ~/.claude`);
+  }
   const lista = (await agentes.listarAgentes()) || [];
   const paradas = lista.map((a) => agentes.paradoPelaConta(a)).filter(Boolean);
   const porMotivo = (motivo, texto) => {

@@ -104,6 +104,12 @@ const testes = {
     assert.deepStrictEqual(r, { ok: true, saida: 'Login reached its time limit' });
   },
 
+  saidaDoCliSemSegredo() {
+    assert.strictEqual(renovar.semSegredo('token sk-ant-oat01-abc_DEF-123 recusado'), 'token [redacted] recusado');
+    assert.strictEqual(renovar.semSegredo(`x ${'a'.repeat(50)} y`), 'x [redacted] y');
+    assert.strictEqual(renovar.semSegredo('Login reached its time limit · Please run /login'), 'Login reached its time limit · Please run /login');
+  },
+
   async loginValidoNaoRoda() {
     configurar();
     const { deps, rodou } = cenario({ vencidas: [] });

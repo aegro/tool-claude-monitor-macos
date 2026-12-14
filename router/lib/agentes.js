@@ -66,7 +66,7 @@ function envDoSlot() {
 function rodar(cmd, args, { entrada, timeout = 15000, env } = {}) {
   return new Promise((resolve) => {
     const filho = execFile(cmd, args, { timeout, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 }, (erro, saida, stderr) =>
-      resolve({ ok: !erro, saida: saida || '', erro: erro ? (stderr || erro.message).trim() : null }),
+      resolve({ ok: !erro, saida: saida || '', erro: erro ? (stderr || erro.message).trim() : null, codigo: erro ? erro.code : 0 }),
     );
     if (entrada != null) filho.stdin.end(entrada);
   });
@@ -76,9 +76,15 @@ function esperar(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function lerItem(servico) {
+const ITEM_NAO_ENCONTRADO = 44;
+
+async function lerItemComStatus(servico) {
   const r = await rodar('security', ['find-generic-password', '-a', CONTA_KEYCHAIN, '-s', servico, '-w']);
-  return r.ok ? r.saida.replace(/\n$/, '') : null;
+  return { texto: r.ok ? r.saida.replace(/\n$/, '') : null, faltando: r.codigo === ITEM_NAO_ENCONTRADO };
+}
+
+async function lerItem(servico) {
+  return (await lerItemComStatus(servico)).texto;
 }
 
 function linhaCompletaDoSecurity(servico, hex) {
@@ -207,7 +213,10 @@ function loginUtilizavel(guardado, agora = Date.now()) {
 function marcarProvaAdiada(id, motivo) {
   const guardado = loginGuardado(id);
   if (!guardado) return;
-  contas.escreverJson(arquivoDoLogin(id), { ...guardado, provaAdiadaEm: Date.now(), motivoDaProva: motivo });
+  contas.escreverJson(arquivoDoLogin(id), { ...guardado, provaAdiadaEm: Date.now(), motivoDaProva: motivo, provaAvisadaEm: guardado.provaAvisadaEm || Date.now() });
+  if (!guardado.provaAvisadaEm) {
+    contas.notificar('Claude: agents login not renewed', `${contas.nomeDaConta(id)}: its stored agents login expired and could not be renewed (${motivo}). The Monitor retries in ${ESPERA_DEPOIS_DA_PROVA_ADIADA_MS / 60000} min.`);
+  }
   contas.log(`agentes: o login de agentes de ${id} venceu e a renovação não concluiu (${motivo}); fica fora da troca por ${ESPERA_DEPOIS_DA_PROVA_ADIADA_MS / 60000} min`);
 }
 
@@ -215,7 +224,47 @@ function marcarProvaAdiada(id, motivo) {
 // snapshot with a refused refresh token went into the slot over a live login and every agent stopped. The renewal
 // runs through the official CLI in a throwaway folder, so only Claude Code rotates the refresh token, and the renewed
 // login replaces the snapshot: the old refresh token no longer works once it rotates.
+const PROVA_ESQUECIDA_MS = 10 * 60 * 1000;
+const RECUSA_DO_CLI = /\/login|time limit|invalid_grant|refresh token|re-?authenticate|log ?in again/i;
+
+async function limparProvasEsquecidas(agora = Date.now()) {
+  let nomes = [];
+  try {
+    nomes = fs.readdirSync(DIR_DAS_PROVAS);
+  } catch {
+    return;
+  }
+  for (const nome of nomes) {
+    const dir = path.join(DIR_DAS_PROVAS, nome);
+    try {
+      if (agora - fs.statSync(dir).mtimeMs < PROVA_ESQUECIDA_MS) continue;
+    } catch {
+      continue;
+    }
+    await apagarItem(servicoDoDir(dir));
+    fs.rmSync(dir, { recursive: true, force: true });
+    contas.log(`agentes: prova esquecida ${nome} apagada`);
+  }
+}
+
+async function guardarLoginRenovado(id, guardado, texto) {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    if (await gravarItem(servicoGuardado(id), texto)) {
+      const { provaAdiadaEm, motivoDaProva, provaAvisadaEm, ...resto } = loginGuardado(id) || guardado;
+      contas.escreverJson(arquivoDoLogin(id), { ...resto, guardadoEm: Date.now() });
+      return true;
+    }
+  }
+  contas.log(`agentes: o login renovado de ${id} não foi guardado; segue só para o slot`);
+  return false;
+}
+
+// A stored agents login whose access token expired only proves itself by renewing. On 14/12/2026 a 13-day-old
+// snapshot with a refused refresh token went into the slot over a live login and every agent stopped. The renewal
+// runs through the official CLI in a throwaway folder, so only Claude Code rotates the refresh token, and the renewed
+// login replaces the snapshot before anything else: the old refresh token no longer works once it rotates.
 async function provarLoginGuardado(id, texto, guardado, { rodarUsage = renovar.rodarUsage } = {}) {
+  await limparProvasEsquecidas();
   const dir = path.join(DIR_DAS_PROVAS, `${id.replace(/[^a-zA-Z0-9._-]/g, '_')}-${crypto.randomUUID().slice(0, 8)}`);
   const servico = servicoDoDir(dir);
   fs.mkdirSync(dir, { recursive: true });
@@ -225,18 +274,19 @@ async function provarLoginGuardado(id, texto, guardado, { rodarUsage = renovar.r
     renovarTrava();
     const r = await rodarUsage(dir);
     renovarTrava();
-    const depois = loginDoItem(await lerItem(servico));
+    const item = await lerItem(servico);
+    const depois = loginDoItem(item);
     if (!depois || loginVencido(depois, Date.now(), FOLGA_DO_ACCESS_TOKEN_MS)) {
       if (!r.ok) return { resultado: 'sem-conferencia', motivo: r.erro || 'the CLI failed' };
       const saida = r.saida ? `: ${r.saida}` : '';
-      return { resultado: 'invalido', motivo: depois ? `the CLI ran and the login is still expired${saida}` : `the refresh was refused${saida}` };
+      if (item && !depois) return { resultado: 'invalido', motivo: `the refresh was refused${saida}` };
+      if (depois && RECUSA_DO_CLI.test(r.saida || '')) return { resultado: 'invalido', motivo: `the CLI ran and the login is still expired${saida}` };
+      return { resultado: 'sem-conferencia', motivo: `the CLI ran and the login is still expired${saida}` };
     }
     const conferido = await conferirLogin(depois, guardado.chave);
     if (conferido.valido === false) return { resultado: 'invalido', motivo: conferido.motivo };
+    await guardarLoginRenovado(id, guardado, depois);
     if (conferido.valido !== true) return { resultado: 'sem-conferencia', motivo: conferido.motivo };
-    if (!(await gravarItem(servicoGuardado(id), depois))) contas.log(`agentes: o login renovado de ${id} não foi guardado; segue só para o slot`);
-    const { provaAdiadaEm, motivoDaProva, ...resto } = loginGuardado(id) || guardado;
-    contas.escreverJson(arquivoDoLogin(id), { ...resto, guardadoEm: Date.now() });
     contas.log(`agentes: o login de agentes de ${id} estava vencido e foi renovado pelo CLI antes da troca`);
     return { resultado: 'renovado', texto: depois };
   } finally {
@@ -1043,6 +1093,11 @@ async function trocarParaAPrimeiraQueServe(candidatos, excluir, motivo, estado, 
   }
 }
 
+function contaRealVistaNoSlot() {
+  const visto = (contas.lerJson(ARQ_ESTADO, {}) || {}).contaRealDoSlot;
+  return visto ? visto.conta : undefined;
+}
+
 function contaMostradaNoSlot(cfg) {
   return SLOT_PADRAO ? cfg.principal : contaNoSlot(cfg);
 }
@@ -1065,21 +1120,35 @@ function registrarSlotSemLogin(estado, cfg, agora = Date.now()) {
 
 // A /login in ~/.claude can land on another account than the one the Monitor shows running the agents (the browser
 // picks the organization). The vigia reads the slot login's real account whenever that login changes and says so.
-async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio) {
+const NOVA_CONFERENCIA_DA_CONTA_MS = 5 * 60 * 1000;
+
+async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Date.now()) {
   const impressao = impressaoDoLogin(texto);
   const visto = estado.contaRealDoSlot;
-  if (visto && visto.impressao === impressao) return visto.conta;
-  if (loginVencido(texto)) return null;
+  if (visto && visto.impressao === impressao && (visto.conta !== undefined || agora - visto.em < NOVA_CONFERENCIA_DA_CONTA_MS)) return visto.conta;
+  if (loginVencido(texto)) return undefined;
   const conferido = await conferirLogin(texto);
-  if (conferido.valido !== true) return null;
-  const conta = contaDaChave(conferido.chave, cfg);
-  estado.contaRealDoSlot = { impressao, conta, em: Date.now() };
+  if (conferido.valido !== true) {
+    estado.contaRealDoSlot = { impressao, em: agora };
+    return undefined;
+  }
   const mostrada = contaMostradaNoSlot(cfg);
+  let conta = contaDaChave(conferido.chave, cfg);
+  if (!conta && principalSemIdentidadeGuardada(cfg) === mostrada) conta = mostrada;
+  estado.contaRealDoSlot = { impressao, conta, em: agora };
+  const par = `${conta}|${mostrada}`;
   if (conta !== mostrada) {
-    const nome = conta ? contas.nomeDaConta(conta) : 'an account outside the queue';
-    contas.log(`agentes: o login do slot é de ${conta || 'uma conta fora da fila'}, mas o Monitor mostra ${mostrada} com os agentes`);
-    contas.notificar('Claude: agents login is another account', `The ~/.claude login belongs to ${nome}, not ${contas.nomeDaConta(mostrada)}.`);
-  } else if (voltouDoVazio) {
+    if (estado.contaDoSlotAvisada !== par) {
+      const nome = conta ? contas.nomeDaConta(conta) : 'an account outside the queue';
+      const deQuem = mostrada ? `, not ${contas.nomeDaConta(mostrada)}` : '';
+      contas.log(`agentes: o login do slot é de ${conta || 'uma conta fora da fila'}, mas o Monitor mostra ${mostrada} com os agentes`);
+      contas.notificar('Claude: agents login is another account', `The ~/.claude login belongs to ${nome}${deQuem}.`);
+    }
+    estado.contaDoSlotAvisada = par;
+    return conta;
+  }
+  delete estado.contaDoSlotAvisada;
+  if (voltouDoVazio) {
     contas.notificar('Claude: agents login is back', `The agents run on ${contas.nomeDaConta(conta)}.`);
   }
   return conta;
@@ -1092,7 +1161,11 @@ async function vigiar() {
     const lista = await listarAgentes();
     if (!lista) return { acao: 'sem-agentes' };
     const estado = contas.lerJson(ARQ_ESTADO, {}) || {};
-    const textoDoSlot = await lerItem(SERVICO_SLOT);
+    const { texto: textoDoSlot, faltando } = await lerItemComStatus(SERVICO_SLOT);
+    if (!textoDoSlot && !faltando) {
+      contas.log('agentes: o Keychain não respondeu à leitura do slot; fica para a próxima checagem');
+      return { acao: 'sem-leitura-do-slot', agentes: lista.length };
+    }
     if (!impressaoDoLogin(textoDoSlot)) {
       registrarSlotSemLogin(estado, cfg);
       contas.escreverJson(ARQ_ESTADO, estado);
@@ -1236,6 +1309,7 @@ module.exports = {
   loginGuardado,
   loginUtilizavel,
   provaAdiada,
+  contaRealVistaNoSlot,
   provarLoginGuardado,
   loginVencido,
   conferirLogin,

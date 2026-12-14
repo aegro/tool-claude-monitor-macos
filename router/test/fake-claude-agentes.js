@@ -30,7 +30,7 @@ if (comando === '-p') {
   }
   item.texto = JSON.stringify(login);
   fs.writeFileSync(process.env.FAKE_KEYCHAIN, JSON.stringify(itens));
-  process.exit(0);
+  process.exit(modo === 'recusa-com-erro' ? 1 : 0);
 }
 if (comando === 'agents') {
   process.stdout.write(fs.readFileSync(process.env.FAKE_AGENTES, 'utf8'));

@@ -220,12 +220,8 @@ function marcarProvaAdiada(id, motivo) {
   contas.log(`agentes: o login de agentes de ${id} venceu e a renovação não concluiu (${motivo}); fica fora da troca por ${ESPERA_DEPOIS_DA_PROVA_ADIADA_MS / 60000} min`);
 }
 
-// A stored agents login whose access token expired only proves itself by renewing. On 14/12/2026 a 13-day-old
-// snapshot with a refused refresh token went into the slot over a live login and every agent stopped. The renewal
-// runs through the official CLI in a throwaway folder, so only Claude Code rotates the refresh token, and the renewed
-// login replaces the snapshot: the old refresh token no longer works once it rotates.
 const PROVA_ESQUECIDA_MS = 10 * 60 * 1000;
-const RECUSA_DO_CLI = /\/login|time limit|invalid_grant|refresh token|re-?authenticate|log ?in again/i;
+const RECUSA_DO_CLI = /\/login|invalid_grant|re-?authenticate|log ?in again/i;
 
 async function limparProvasEsquecidas(agora = Date.now()) {
   let nomes = [];
@@ -277,16 +273,16 @@ async function provarLoginGuardado(id, texto, guardado, { rodarUsage = renovar.r
     const item = await lerItem(servico);
     const depois = loginDoItem(item);
     if (!depois || loginVencido(depois, Date.now(), FOLGA_DO_ACCESS_TOKEN_MS)) {
-      if (!r.ok) return { resultado: 'sem-conferencia', motivo: r.erro || 'the CLI failed' };
-      const saida = r.saida ? `: ${r.saida}` : '';
+      const saida = r.saida ? `: ${r.saida}` : r.erro ? `: ${r.erro}` : '';
       if (item && !depois) return { resultado: 'invalido', motivo: `the refresh was refused${saida}` };
+      if (!r.ok) return { resultado: 'sem-conferencia', motivo: r.erro || 'the CLI failed' };
       if (depois && RECUSA_DO_CLI.test(r.saida || '')) return { resultado: 'invalido', motivo: `the CLI ran and the login is still expired${saida}` };
       return { resultado: 'sem-conferencia', motivo: `the CLI ran and the login is still expired${saida}` };
     }
     const conferido = await conferirLogin(depois, guardado.chave);
     if (conferido.valido === false) return { resultado: 'invalido', motivo: conferido.motivo };
     await guardarLoginRenovado(id, guardado, depois);
-    if (conferido.valido !== true) return { resultado: 'sem-conferencia', motivo: conferido.motivo };
+    if (conferido.valido !== true) return { resultado: 'renovado-sem-perfil', motivo: conferido.motivo };
     contas.log(`agentes: o login de agentes de ${id} estava vencido e foi renovado pelo CLI antes da troca`);
     return { resultado: 'renovado', texto: depois };
   } finally {
@@ -732,6 +728,9 @@ async function trocarSlotSemTrava(para, motivo, estado = {}, { provar = true } =
       marcarLoginInvalido(para, prova.motivo);
       throw erroDaTroca(`the ${para} agents login is expired and did not renew (${prova.motivo}): run claude-accounts login ${para} --agents`, 'login-invalido');
     }
+    if (prova.resultado === 'renovado-sem-perfil') {
+      throw erroDaTroca(`renewed the ${para} agents login but could not check it (${prova.motivo}); leaving the slot alone`, 'sem-conferencia');
+    }
     if (prova.resultado !== 'renovado') {
       marcarProvaAdiada(para, prova.motivo);
       throw erroDaTroca(`could not renew the expired ${para} agents login (${prova.motivo}); leaving the slot alone`, 'sem-conferencia');
@@ -781,6 +780,7 @@ async function trocarSlotSemTrava(para, motivo, estado = {}, { provar = true } =
   }
   contas.registrarTroca({ de, para, motivo: `agents ${motivo}` });
   estado.contaRealDoSlot = { impressao: impressaoDoLogin(novoSlot), conta: para, em: Date.now() };
+  delete estado.contaDoSlotAvisada;
   if (SLOT_PADRAO && cfg.principal === de) await avisarSemLoginNoTerminal(de, estado);
   return { de, para, mudou: true };
 }

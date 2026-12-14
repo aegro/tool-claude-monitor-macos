@@ -243,7 +243,16 @@ const testes = {
     assert.strictEqual(tokenNoSlot(), 'token-principal');
     assert.strictEqual(JSON.parse(itemDe(usuario, servicoDaSegunda)).claudeAiOauth.refreshToken, 'r2-novo');
     assert.strictEqual(agentes.loginGuardado('segunda').invalidoEm, undefined);
+    assert.strictEqual(agentes.provaAdiada(agentes.loginGuardado('segunda')), false);
+    assert.deepStrictEqual(notificacoes, []);
     assert.deepStrictEqual(itensDeProva(), []);
+  },
+  async cliQueApagaOLoginESaiComErroMarcaParaNovoLogin() {
+    cenarioDoSnapshotVencido({ renovacao: 'recusa-com-erro' });
+    const erro = await trocaFalha(() => comPerfis(() => agentes.trocarSlot('segunda', 'manual')));
+    assert.strictEqual(erro.tipo, 'login-invalido');
+    assert.ok(agentes.loginGuardado('segunda').invalidoEm);
+    assert.strictEqual(tokenNoSlot(), 'token-principal');
   },
   async cliQueSaiBemSemRenovarNemRecusarSoAdia() {
     cenarioDoSnapshotVencido({ renovacao: 'nada' });

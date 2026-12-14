@@ -3,6 +3,7 @@
 const { spawn } = require('child_process');
 const contas = require('./contas');
 const { valorDaFlag, argsDeRetomada } = require('./args');
+const { publicadorDaThreadAtual } = require('./t3-thread');
 
 // A sessão da conta do ~/.claude que saiu da pasta própria porque o login de lá foi recusado: mesma conta.
 const MOTIVO_LOGIN_PROPRIO = 'login-da-pasta-propria';
@@ -94,6 +95,7 @@ class Proxy {
     this.encerrando = false;
     this.naPastaPropria = false;
     this.contaDaAbertura = null;
+    this.threadT3 = publicadorDaThreadAtual();
     // Contas cujo login na pasta própria foi recusado nesta sessão: ela volta a abrir no ~/.claude.
     this.loginProprioRecusado = new Set();
   }
@@ -123,6 +125,11 @@ class Proxy {
 
     this.geracao = 1;
     this.lancar(this.args);
+    this.publicarContaDaThread();
+  }
+
+  publicarContaDaThread() {
+    if (this.threadT3) this.threadT3.atualizar({ conta: this.contaQueGasta(), sessao: this.sessionId || null });
   }
 
   lancar(args) {
@@ -472,6 +479,7 @@ class Proxy {
 
       this.conta = para;
       this.lancar(argsDeRetomada(this.args, this.sessionId));
+      this.publicarContaDaThread();
       const initPendente = this.initReq && this.pendentesDoHost.has(this.initReq.request_id);
       if (this.initReq && !initPendente) this.enviarInterno(this.initReq);
       for (const req of this.ajustes.values()) {
@@ -495,6 +503,7 @@ class Proxy {
   }
 
   aposFimDeTurno() {
+    this.publicarContaDaThread();
     if (!this.emTurno) setTimeout(() => this.checarPreventiva(), 200);
   }
 
@@ -661,6 +670,7 @@ class Proxy {
   }
 
   sair(codigo) {
+    if (this.threadT3) this.threadT3.encerrar();
     process.stdout.write('', () => process.exit(codigo));
   }
 }

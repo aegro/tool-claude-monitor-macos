@@ -100,15 +100,20 @@ function rodarUsage(dir, { prazoMs = PRAZO_MS, treguaMs = 5000, comando = null }
   return new Promise((resolve) => {
     let filho;
     try {
-      filho = spawn(comando || contas.resolverClaude(), args, { cwd: DIR_DE_TRABALHO, env: envDaRenovacao(dir), stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+      filho = spawn(comando || contas.resolverClaude(), args, { cwd: DIR_DE_TRABALHO, env: envDaRenovacao(dir), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (e) {
       resolve({ ok: false, erro: e.message });
       return;
     }
     let erro = '';
+    let saida = '';
     filho.stderr.on('data', (d) => {
       erro = (erro + d).slice(-400);
     });
+    filho.stdout.on('data', (d) => {
+      saida = (saida + d).slice(-400);
+    });
+    const ultimaLinha = () => (erro.trim() || saida.trim()).split('\n').pop().trim().slice(0, 200);
     let fim = false;
     let saiuCom = null;
     let relogioDoFecho = null;
@@ -120,12 +125,13 @@ function rodarUsage(dir, { prazoMs = PRAZO_MS, treguaMs = 5000, comando = null }
       clearTimeout(relogioDoFecho);
       clearTimeout(relogioDoKill);
       filho.stderr.destroy();
+      filho.stdout.destroy();
       resolve(resultado);
     };
     let estourou = false;
     const pelaSaida = () => {
       if (estourou) terminar({ ok: false, erro: 'the CLI took too long' });
-      else if (saiuCom === 0) terminar({ ok: true });
+      else if (saiuCom === 0) terminar({ ok: true, saida: ultimaLinha() || null });
       else terminar({ ok: false, erro: erro.trim().split('\n').pop() || `the CLI exited with ${saiuCom}` });
     };
     const sinalizar = (sinal) => {
@@ -206,7 +212,8 @@ async function renovarUma(id, cfg, deps, agora) {
   const r = await deps.rodarUsage(dir);
   const depois = await deps.lerCredencial(id, cfg);
   if (depois && depois.expiresAt > Date.now()) return { resultado: 'renovado', ate: depois.expiresAt };
-  return { resultado: 'falhou', erro: r.ok ? 'the CLI ran but the token is still expired' : r.erro };
+  const contou = r.ok && r.saida ? `: ${r.saida}` : '';
+  return { resultado: 'falhou', erro: r.ok ? `the CLI ran but the token is still expired${contou}` : r.erro };
 }
 
 async function renovarParadas({ ids = null, forcar = false, deps = {} } = {}) {
@@ -231,7 +238,12 @@ async function renovarParadas({ ids = null, forcar = false, deps = {} } = {}) {
       if (r.resultado === 'renovado') {
         contas.log(`renovar: login de ${id} renovado pelo CLI até ${new Date(r.ate).toISOString()}`);
         contas.liberarSeMotivo(id, ['auth'], 'login renovado');
-      } else if (r.resultado === 'falhou') contas.log(`renovar: login de ${id} venceu e não renovou: ${r.erro}`);
+      } else if (r.resultado === 'falhou') {
+        contas.log(`renovar: login de ${id} venceu e não renovou: ${r.erro}`);
+        if (!anterior || anterior.resultado !== 'falhou') {
+          contas.notificar('Claude: login not renewed', `${contas.nomeDaConta(id)}: ${r.erro}. Run claude-accounts login ${id}.`);
+        }
+      }
     }
     if (Object.keys(feitas).length) contas.escreverJson(ARQ_RENOVACOES, { ...lerRenovacoes(), ...feitas });
     return { acao: 'renovou', contas: feitas };

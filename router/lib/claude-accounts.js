@@ -165,7 +165,9 @@ async function statusDosAgentes() {
         ? 'running the agents now'
         : agentes.loginUtilizavel(guardado)
           ? 'ready'
-          : guardado
+          : agentes.provaAdiada(guardado)
+            ? 'expired, renewal retried by the background check'
+            : guardado
             ? `stopped working: claude-accounts login ${id} --agents`
             : `missing: claude-accounts login ${id} --agents`;
     linhas.push([id, contas.identidade(id, cfg).email || 'not logged in', pronta]);

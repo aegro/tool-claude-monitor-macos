@@ -129,7 +129,17 @@ class Proxy {
   }
 
   publicarContaDaThread() {
-    if (this.threadT3) this.threadT3.atualizar({ conta: this.contaQueGasta(), sessao: this.sessionId || null });
+    if (!this.threadT3) return;
+    try {
+      this.threadT3.atualizar({
+        conta: this.contaQueGasta(),
+        sessao: this.sessionId || null,
+        dir: this.dirDaSessao,
+        saindo: this.hostEncerrou || this.encerrando,
+      });
+    } catch (e) {
+      contas.log(`t3: publicar a conta da thread falhou: ${e.message}`);
+    }
   }
 
   lancar(args) {
@@ -138,6 +148,7 @@ class Proxy {
     // de uma (a pasta própria) com o `naPastaPropria` da outra, e a recusa daquele login marcaria a conta inteira.
     const cfg = contas.carregarConfig();
     const env = this.envDaAbertura(cfg);
+    if (this.threadT3) this.threadT3.marcar(env);
     try {
       contas.prepararSessao(this.conta, env, cfg);
     } catch (e) {

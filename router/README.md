@@ -89,7 +89,7 @@ Quem roda várias contas ao mesmo tempo precisa saber em qual delas cada thread 
 | `fim` | epoch ms em que o `claude-auto` saiu, ou `null` |
 | `pid` | pid do `claude-auto` |
 
-A gravação acontece na abertura, depois de toda troca de conta e no fim de cada turno, que reconfere a conta que a sessão gasta de fato (aberta no `~/.claude`, é a que está lá agora). Só regrava quando `conta` ou `sessao` mudam, e marca `fim` ao sair. Arquivos com mais de 60 dias saem na abertura de uma sessão. Sem `T3CODE_THREAD_ID` (terminal, VS Code, `-p`) não grava nada.
+A gravação acontece na abertura, depois de toda troca de conta e no fim de cada turno, que reconfere a conta que a sessão gasta de fato (aberta no `~/.claude`, é a que está lá agora). A identidade (`email` e `chave`) sai do login da pasta em que a sessão roda, quando ela tem uma. Só regrava quando `conta`, `email`, `chave` ou `sessao` mudam ou quando o arquivo no disco é de outro `pid`, e marca `fim` ao sair só se o arquivo ainda é dele. Um `claude-auto` que está saindo não toma o arquivo de outro, e o aberto de dentro da própria thread (um script que o `claude` rodou) não grava: o filho recebe `CLAUDE_AUTO_THREAD_T3` com o id da thread. Arquivos com mais de 60 dias saem na abertura de uma sessão. Sem `T3CODE_THREAD_ID` (terminal, VS Code, `-p`) não grava nada.
 
 ## Troca no `claude agents`
 

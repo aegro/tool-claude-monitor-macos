@@ -20,7 +20,7 @@ function emitir(msg) {
   process.stdout.write(JSON.stringify({ session_id: sessao, uuid: crypto.randomUUID(), ...msg }) + '\n');
 }
 
-registrar({ evento: 'inicio', args });
+registrar({ evento: 'inicio', args, marca: process.env.CLAUDE_AUTO_THREAD_T3 || null });
 process.on('SIGTERM', () => {
   registrar({ evento: 'sigterm' });
   setTimeout(() => process.exit(143), Number(process.env.FAKE_SIGTERM_MS || 0));

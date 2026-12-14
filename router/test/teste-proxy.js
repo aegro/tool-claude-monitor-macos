@@ -379,32 +379,52 @@ async function semOutraContaRepassaOErro() {
   assert.strictEqual(lerTrocas(amb).length, 0);
 }
 
-async function threadDoT3RetomaASessaoAnterior() {
+async function argsDaSessaoNovaDoT3({ runs = null } = {}) {
   const amb = ambiente();
   const projeto = path.join(amb.dir, 'projeto');
   fs.mkdirSync(projeto);
   const anterior = crypto.randomUUID();
   const nova = crypto.randomUUID();
   const banco = path.join(amb.dir, 't3.sqlite');
+  const tabelaDeRuns = runs === null ? '' : `
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider TEXT, provider_thread_id TEXT, status TEXT NOT NULL, requested_at TEXT NOT NULL, completed_at TEXT, payload_json TEXT NOT NULL, provider_instance_id TEXT);
+    ${runs.map((r) => `INSERT INTO orchestration_v2_projection_runs VALUES ('${r.id}','th1',${r.ordinal},'claudeAgent','${r.providerThread}','${r.status}','2026-10-07T10:00:00Z',NULL,'${JSON.stringify(r.payload)}','claudeAgent');`).join('\n    ')}`;
   execFileSync('/usr/bin/sqlite3', [banco, `
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT, provider TEXT NOT NULL, provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
     INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt1','th1',NULL,'claudeAgent',NULL,'idle',1,3,'2026-10-07T10:00:00Z','{"nativeThreadRef":{"nativeId":"${anterior}"}}');
     INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt2','th1',NULL,'claudeAgent',NULL,'running',4,4,'2026-10-07T11:00:00Z','{"nativeThreadRef":{"nativeId":"${nova}"}}');
-    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt3','th2',NULL,'claudeAgent',NULL,'idle',1,1,'2026-10-07T12:00:00Z','{"nativeThreadRef":{"nativeId":"${crypto.randomUUID()}"}}');`]);
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt3','th2',NULL,'claudeAgent',NULL,'idle',1,1,'2026-10-07T12:00:00Z','{"nativeThreadRef":{"nativeId":"${crypto.randomUUID()}"}}');${tabelaDeRuns}`]);
   const dirProjeto = path.join(amb.casa, '.claude', 'projects', fs.realpathSync(projeto).replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(dirProjeto, { recursive: true });
   fs.writeFileSync(path.join(dirProjeto, `${anterior}.jsonl`), '{}\n');
-  {
-    amb.env.CLAUDE_AUTO_T3_DB = banco;
-    const s = iniciar(amb, [`--session-id=${nova}`], fs.realpathSync(projeto));
-    s.enviar(pedido('init-1', { subtype: 'initialize' }));
-    await s.esperar((m) => m.type === 'control_response');
-    s.filho.stdin.end();
-    await s.saida;
-    const args = lerLog(amb).find((e) => e.evento === 'inicio').args;
+  amb.env.CLAUDE_AUTO_T3_DB = banco;
+  const s = iniciar(amb, [`--session-id=${nova}`], fs.realpathSync(projeto));
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.filho.stdin.end();
+  await s.saida;
+  return { args: lerLog(amb).find((e) => e.evento === 'inicio').args, anterior, nova };
+}
+
+const RUNS_ANTERIORES = [1, 2, 3].map((ordinal) => ({ id: `r${ordinal}`, ordinal, providerThread: 'pt1', status: 'completed', payload: {} }));
+
+async function threadDoT3RetomaASessaoAnterior() {
+  for (const runs of [null, [...RUNS_ANTERIORES, { id: 'r4', ordinal: 4, providerThread: 'pt2', status: 'running', payload: {} }]]) {
+    const { args, anterior, nova } = await argsDaSessaoNovaDoT3({ runs });
     assert.ok(args.includes(`--resume=${anterior}`), args.join(' '));
     assert.ok(args.includes('--fork-session'));
     assert.ok(args.includes(`--session-id=${nova}`));
+  }
+}
+
+async function sessaoSemContextoDoT3NaoRetomaAAnterior() {
+  for (const providerThread of ['pt2', 'pending']) {
+    const { args, anterior, nova } = await argsDaSessaoNovaDoT3({
+      runs: [...RUNS_ANTERIORES, { id: 'r4', ordinal: 4, providerThread, status: 'running', payload: { freshContext: true } }],
+    });
+    assert.ok(!args.some((a) => a.startsWith('--resume') || a === '--fork-session'), args.join(' '));
+    assert.ok(args.includes(`--session-id=${nova}`), args.join(' '));
+    assert.ok(!args.some((a) => a.includes(anterior)), args.join(' '));
   }
 }
 
@@ -589,7 +609,7 @@ async function loginFeitoDepoisLevaASessaoParaAPastaPropria() {
 }
 
 (async () => {
-  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, threadDoT3RetomaASessaoAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria];
+  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria];
   let falhas = 0;
   for (const cenario of cenarios) {
     try {

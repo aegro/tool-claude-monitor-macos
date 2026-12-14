@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const contas = require('./contas');
+const renovar = require('./renovar');
 
 const { servicoDoDir } = contas;
 
@@ -26,6 +27,9 @@ const INTERVALO_MINIMO_DO_RITMO_MS = 2 * 60 * 1000;
 const VALIDADE_DO_RITMO_DO_MONITOR_MS = 2 * 60 * 1000;
 const TOLERANCIA_DA_RENOVACAO_MS = 60 * 1000;
 const FOLGA_DO_ACCESS_TOKEN_MS = 5 * 60 * 1000;
+const DIR_DAS_PROVAS = path.join(contas.DIR_ESTADO, 'prova');
+const ESPERA_DEPOIS_DA_PROVA_ADIADA_MS = 30 * 60 * 1000;
+const CHECAGENS_SEM_LOGIN_ANTES_DO_AVISO = 3;
 const URL_PERFIL = 'https://api.anthropic.com/api/oauth/profile';
 const CONTINUAR =
   '[claude-auto] A conta anterior atingiu o limite e esta sessão foi retomada em outra conta. ' +
@@ -62,7 +66,7 @@ function envDoSlot() {
 function rodar(cmd, args, { entrada, timeout = 15000, env } = {}) {
   return new Promise((resolve) => {
     const filho = execFile(cmd, args, { timeout, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 }, (erro, saida, stderr) =>
-      resolve({ ok: !erro, saida: saida || '', erro: erro ? (stderr || erro.message).trim() : null }),
+      resolve({ ok: !erro, saida: saida || '', erro: erro ? (stderr || erro.message).trim() : null, codigo: erro ? erro.code : 0 }),
     );
     if (entrada != null) filho.stdin.end(entrada);
   });
@@ -72,9 +76,15 @@ function esperar(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function lerItem(servico) {
+const ITEM_NAO_ENCONTRADO = 44;
+
+async function lerItemComStatus(servico) {
   const r = await rodar('security', ['find-generic-password', '-a', CONTA_KEYCHAIN, '-s', servico, '-w']);
-  return r.ok ? r.saida.replace(/\n$/, '') : null;
+  return { texto: r.ok ? r.saida.replace(/\n$/, '') : null, faltando: r.codigo === ITEM_NAO_ENCONTRADO };
+}
+
+async function lerItem(servico) {
+  return (await lerItemComStatus(servico)).texto;
 }
 
 function linhaCompletaDoSecurity(servico, hex) {
@@ -192,8 +202,93 @@ async function chaveDoToken(texto) {
   return r.valido ? r.chave : null;
 }
 
-function loginUtilizavel(guardado) {
-  return Boolean(guardado) && !guardado.invalidoEm;
+function provaAdiada(guardado, agora = Date.now()) {
+  return Boolean(guardado && guardado.provaAdiadaEm && agora - guardado.provaAdiadaEm < ESPERA_DEPOIS_DA_PROVA_ADIADA_MS);
+}
+
+function loginUtilizavel(guardado, agora = Date.now()) {
+  return Boolean(guardado) && !guardado.invalidoEm && !provaAdiada(guardado, agora);
+}
+
+function marcarProvaAdiada(id, motivo) {
+  const guardado = loginGuardado(id);
+  if (!guardado) return;
+  contas.escreverJson(arquivoDoLogin(id), { ...guardado, provaAdiadaEm: Date.now(), motivoDaProva: motivo, provaAvisadaEm: guardado.provaAvisadaEm || Date.now() });
+  if (!guardado.provaAvisadaEm) {
+    contas.notificar('Claude: agents login not renewed', `${contas.nomeDaConta(id)}: its stored agents login expired and could not be renewed (${motivo}). The Monitor retries in ${ESPERA_DEPOIS_DA_PROVA_ADIADA_MS / 60000} min.`);
+  }
+  contas.log(`agentes: o login de agentes de ${id} venceu e a renovação não concluiu (${motivo}); fica fora da troca por ${ESPERA_DEPOIS_DA_PROVA_ADIADA_MS / 60000} min`);
+}
+
+const PROVA_ESQUECIDA_MS = 10 * 60 * 1000;
+const RECUSA_DO_CLI = /\/login|invalid_grant|re-?authenticate|log ?in again/i;
+
+async function limparProvasEsquecidas(agora = Date.now()) {
+  let nomes = [];
+  try {
+    nomes = fs.readdirSync(DIR_DAS_PROVAS);
+  } catch {
+    return;
+  }
+  for (const nome of nomes) {
+    const dir = path.join(DIR_DAS_PROVAS, nome);
+    try {
+      if (agora - fs.statSync(dir).mtimeMs < PROVA_ESQUECIDA_MS) continue;
+    } catch {
+      continue;
+    }
+    await apagarItem(servicoDoDir(dir));
+    fs.rmSync(dir, { recursive: true, force: true });
+    contas.log(`agentes: prova esquecida ${nome} apagada`);
+  }
+}
+
+async function guardarLoginRenovado(id, guardado, texto) {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    if (await gravarItem(servicoGuardado(id), texto)) {
+      const { provaAdiadaEm, motivoDaProva, provaAvisadaEm, ...resto } = loginGuardado(id) || guardado;
+      contas.escreverJson(arquivoDoLogin(id), { ...resto, guardadoEm: Date.now() });
+      return true;
+    }
+  }
+  contas.log(`agentes: o login renovado de ${id} não foi guardado; segue só para o slot`);
+  return false;
+}
+
+// A stored agents login whose access token expired only proves itself by renewing. On 14/12/2026 a 13-day-old
+// snapshot with a refused refresh token went into the slot over a live login and every agent stopped. The renewal
+// runs through the official CLI in a throwaway folder, so only Claude Code rotates the refresh token, and the renewed
+// login replaces the snapshot before anything else: the old refresh token no longer works once it rotates.
+async function provarLoginGuardado(id, texto, guardado, { rodarUsage = renovar.rodarUsage } = {}) {
+  await limparProvasEsquecidas();
+  const dir = path.join(DIR_DAS_PROVAS, `${id.replace(/[^a-zA-Z0-9._-]/g, '_')}-${crypto.randomUUID().slice(0, 8)}`);
+  const servico = servicoDoDir(dir);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    contas.escreverJson(path.join(dir, '.claude.json'), { oauthAccount: guardado.oauthAccount || null, hasCompletedOnboarding: true });
+    if (!(await gravarItem(servico, loginDoItem(texto)))) return { resultado: 'sem-conferencia', motivo: 'could not write the login to renew' };
+    renovarTrava();
+    const r = await rodarUsage(dir);
+    renovarTrava();
+    const item = await lerItem(servico);
+    const depois = loginDoItem(item);
+    if (!depois || loginVencido(depois, Date.now(), FOLGA_DO_ACCESS_TOKEN_MS)) {
+      const saida = r.saida ? `: ${r.saida}` : r.erro ? `: ${r.erro}` : '';
+      if (item && !depois) return { resultado: 'invalido', motivo: `the refresh was refused${saida}` };
+      if (!r.ok) return { resultado: 'sem-conferencia', motivo: r.erro || 'the CLI failed' };
+      if (depois && RECUSA_DO_CLI.test(r.saida || '')) return { resultado: 'invalido', motivo: `the CLI ran and the login is still expired${saida}` };
+      return { resultado: 'sem-conferencia', motivo: `the CLI ran and the login is still expired${saida}` };
+    }
+    const conferido = await conferirLogin(depois, guardado.chave);
+    if (conferido.valido === false) return { resultado: 'invalido', motivo: conferido.motivo };
+    await guardarLoginRenovado(id, guardado, depois);
+    if (conferido.valido !== true) return { resultado: 'renovado-sem-perfil', motivo: conferido.motivo };
+    contas.log(`agentes: o login de agentes de ${id} estava vencido e foi renovado pelo CLI antes da troca`);
+    return { resultado: 'renovado', texto: depois };
+  } finally {
+    await apagarItem(servico);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function marcarLoginInvalido(id, motivo) {
@@ -576,7 +671,33 @@ function desfazerContaDoSlot(gravada, anterior) {
   }
 }
 
-async function trocarSlotSemTrava(para, motivo, estado = {}) {
+async function voltarSlotAntes(escrito, anterior) {
+  const noSlot = await lerItem(SERVICO_SLOT);
+  const impressao = impressaoDoLogin(noSlot);
+  if (impressao && impressao !== impressaoDoLogin(escrito)) {
+    contas.log('agentes: o slot já tem outro login; a troca recusada não desfaz');
+    return false;
+  }
+  const texto = noSlot && !impressao ? slotComLogin(noSlot, anterior) : anterior;
+  return gravarItem(SERVICO_SLOT, texto);
+}
+
+async function conferirSlotGravado(para, destino, escrito, anterior) {
+  const noSlot = await lerItem(SERVICO_SLOT);
+  const conferido = credencialDoItem(noSlot) ? await conferirLogin(noSlot, destino.chave) : { valido: false, motivo: 'the login left the slot' };
+  if (conferido.valido === true && !conferido.vencido) return;
+  if (conferido.valido == null) {
+    contas.log(`agentes: o slot com ${para} não deu para conferir depois da troca (${conferido.motivo}); a troca segue`);
+    return;
+  }
+  const motivo = conferido.vencido ? 'expired right after the switch' : conferido.motivo;
+  const voltou = await voltarSlotAntes(escrito, anterior);
+  contas.log(`agentes: o login de ${para} não serviu no slot (${motivo}); ${voltou ? 'o login anterior voltou' : 'o slot não foi desfeito'}`);
+  marcarLoginInvalido(para, motivo);
+  throw erroDaTroca(`the ${para} agents login did not work in the slot (${motivo}): run claude-accounts login ${para} --agents`, 'login-invalido');
+}
+
+async function trocarSlotSemTrava(para, motivo, estado = {}, { provar = true } = {}) {
   const cfg = contas.carregarConfig();
   const atual = await lerItem(SERVICO_SLOT);
   if (!atual) throw new Error('there is no login in the agents slot');
@@ -589,12 +710,34 @@ async function trocarSlotSemTrava(para, motivo, estado = {}) {
   if (de === para) return { de, para, mudou: false };
   if (!de) throw new Error('the login in the agents slot matches no account; leaving it alone');
   const destino = loginGuardado(para);
-  if (destino && !loginUtilizavel(destino)) {
+  if (destino && destino.invalidoEm) {
     throw erroDaTroca(`the ${para} agents login needs a new sign-in: run claude-accounts login ${para} --agents`, 'login-invalido');
   }
-  const textoDestino = destino && (await lerItem(servicoGuardado(para)));
+  if (destino && motivo !== 'manual' && provaAdiada(destino)) {
+    throw erroDaTroca(`the ${para} agents login is expired and its last renewal did not finish; the next check retries`, 'sem-conferencia');
+  }
+  let textoDestino = destino && (await lerItem(servicoGuardado(para)));
   if (!credencialDoItem(textoDestino)) throw new Error(`${para} has no agents login: run claude-accounts login ${para} --agents`);
-  const conferido = await conferirLogin(textoDestino, destino.chave, { folga: FOLGA_DO_ACCESS_TOKEN_MS });
+  let conferido = await conferirLogin(textoDestino, destino.chave, { folga: FOLGA_DO_ACCESS_TOKEN_MS });
+  if (conferido.vencido) {
+    if (!provar) {
+      throw erroDaTroca(`the ${para} agents login is expired; the background check renews it before a switch`, 'sem-conferencia');
+    }
+    const prova = await provarLoginGuardado(para, textoDestino, destino);
+    if (prova.resultado === 'invalido') {
+      marcarLoginInvalido(para, prova.motivo);
+      throw erroDaTroca(`the ${para} agents login is expired and did not renew (${prova.motivo}): run claude-accounts login ${para} --agents`, 'login-invalido');
+    }
+    if (prova.resultado === 'renovado-sem-perfil') {
+      throw erroDaTroca(`renewed the ${para} agents login but could not check it (${prova.motivo}); leaving the slot alone`, 'sem-conferencia');
+    }
+    if (prova.resultado !== 'renovado') {
+      marcarProvaAdiada(para, prova.motivo);
+      throw erroDaTroca(`could not renew the expired ${para} agents login (${prova.motivo}); leaving the slot alone`, 'sem-conferencia');
+    }
+    textoDestino = prova.texto;
+    conferido = { valido: true, chave: destino.chave };
+  }
   if (conferido.valido === false) {
     marcarLoginInvalido(para, conferido.motivo);
     throw erroDaTroca(`the ${para} agents login no longer works (${conferido.motivo}): run claude-accounts login ${para} --agents`, 'login-invalido');
@@ -622,6 +765,7 @@ async function trocarSlotSemTrava(para, motivo, estado = {}) {
     }
     contas.log(`agentes: a releitura do slot não bateu, mas o login de ${para} está lá; a troca segue`);
   }
+  await conferirSlotGravado(para, destino, novoSlot, slotAntes);
   let contaAnterior = null;
   try {
     contas.atualizarJson(ARQ_SLOT, (config) => {
@@ -635,6 +779,8 @@ async function trocarSlotSemTrava(para, motivo, estado = {}) {
     throw e;
   }
   contas.registrarTroca({ de, para, motivo: `agents ${motivo}` });
+  estado.contaRealDoSlot = { impressao: impressaoDoLogin(novoSlot), conta: para, em: Date.now() };
+  delete estado.contaDoSlotAvisada;
   if (SLOT_PADRAO && cfg.principal === de) await avisarSemLoginNoTerminal(de, estado);
   return { de, para, mudou: true };
 }
@@ -947,6 +1093,67 @@ async function trocarParaAPrimeiraQueServe(candidatos, excluir, motivo, estado, 
   }
 }
 
+function contaRealVistaNoSlot() {
+  const visto = (contas.lerJson(ARQ_ESTADO, {}) || {}).contaRealDoSlot;
+  return visto ? visto.conta : undefined;
+}
+
+function contaMostradaNoSlot(cfg) {
+  return SLOT_PADRAO ? cfg.principal : contaNoSlot(cfg);
+}
+
+// With the ~/.claude login gone, no switch can work: on 14/12/2026 the vigia tried one every 30-45 s for over an hour
+// and only logged it. It now waits for the login, says so once in the log and once in a notification.
+function registrarSlotSemLogin(estado, cfg, agora = Date.now()) {
+  const antes = estado.slotSemLogin || { desde: agora, checagens: 0 };
+  const atual = { ...antes, checagens: antes.checagens + 1 };
+  if (antes.checagens === 0) contas.log('agentes: o slot dos agentes está sem login; nenhuma troca até o /login numa sessão em ~/.claude');
+  if (atual.checagens >= CHECAGENS_SEM_LOGIN_ANTES_DO_AVISO && !atual.avisadoEm) {
+    const conta = contaMostradaNoSlot(cfg);
+    const quem = conta ? ` as ${contas.nomeDaConta(conta)}` : '';
+    contas.notificar('Claude: agents have no login', `The ~/.claude login is gone. Run /login in a session in ~/.claude, signed in${quem}.`);
+    contas.log(`agentes: slot sem login há ${atual.checagens} checagens; avisado`);
+    atual.avisadoEm = agora;
+  }
+  estado.slotSemLogin = atual;
+}
+
+// A /login in ~/.claude can land on another account than the one the Monitor shows running the agents (the browser
+// picks the organization). The vigia reads the slot login's real account whenever that login changes and says so.
+const NOVA_CONFERENCIA_DA_CONTA_MS = 5 * 60 * 1000;
+
+async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Date.now()) {
+  const impressao = impressaoDoLogin(texto);
+  const visto = estado.contaRealDoSlot;
+  if (visto && visto.impressao === impressao && (visto.conta !== undefined || agora - visto.em < NOVA_CONFERENCIA_DA_CONTA_MS)) return visto.conta;
+  if (loginVencido(texto)) return undefined;
+  const conferido = await conferirLogin(texto);
+  if (conferido.valido !== true) {
+    estado.contaRealDoSlot = { impressao, em: agora };
+    return undefined;
+  }
+  const mostrada = contaMostradaNoSlot(cfg);
+  let conta = contaDaChave(conferido.chave, cfg);
+  if (!conta && principalSemIdentidadeGuardada(cfg) === mostrada) conta = mostrada;
+  estado.contaRealDoSlot = { impressao, conta, em: agora };
+  const par = `${conta}|${mostrada}`;
+  if (conta !== mostrada) {
+    if (estado.contaDoSlotAvisada !== par) {
+      const nome = conta ? contas.nomeDaConta(conta) : 'an account outside the queue';
+      const deQuem = mostrada ? `, not ${contas.nomeDaConta(mostrada)}` : '';
+      contas.log(`agentes: o login do slot é de ${conta || 'uma conta fora da fila'}, mas o Monitor mostra ${mostrada} com os agentes`);
+      contas.notificar('Claude: agents login is another account', `The ~/.claude login belongs to ${nome}${deQuem}.`);
+    }
+    estado.contaDoSlotAvisada = par;
+    return conta;
+  }
+  delete estado.contaDoSlotAvisada;
+  if (voltouDoVazio) {
+    contas.notificar('Claude: agents login is back', `The agents run on ${contas.nomeDaConta(conta)}.`);
+  }
+  return conta;
+}
+
 async function vigiar() {
   const cfg = contas.carregarConfig();
   if (cfg.ativo === false) return { acao: 'desligado' };
@@ -954,6 +1161,22 @@ async function vigiar() {
     const lista = await listarAgentes();
     if (!lista) return { acao: 'sem-agentes' };
     const estado = contas.lerJson(ARQ_ESTADO, {}) || {};
+    const { texto: textoDoSlot, faltando } = await lerItemComStatus(SERVICO_SLOT);
+    if (!textoDoSlot && !faltando) {
+      contas.log('agentes: o Keychain não respondeu à leitura do slot; fica para a próxima checagem');
+      return { acao: 'sem-leitura-do-slot', agentes: lista.length };
+    }
+    if (!impressaoDoLogin(textoDoSlot)) {
+      registrarSlotSemLogin(estado, cfg);
+      contas.escreverJson(ARQ_ESTADO, estado);
+      return { acao: 'sem-login-no-slot', agentes: lista.length };
+    }
+    const voltouDoVazio = Boolean(estado.slotSemLogin);
+    if (voltouDoVazio) {
+      contas.log('agentes: o slot dos agentes voltou a ter login');
+      delete estado.slotSemLogin;
+    }
+    await conferirContaDoSlot(textoDoSlot, estado, cfg, voltouDoVazio);
     const paradas = lista.map((agente) => paradoPelaConta(agente, estado)).filter(Boolean);
     const { novas, precisaTrocar, motivo } = planejar(paradas, estado);
 
@@ -1067,7 +1290,8 @@ async function prepararSlot({ prazoDaAvaliacaoMs = 8000, prazoDaTravaMs = 15000 
       motivo = 'equilibrio';
     }
     if (!escolhida || escolhida.id === atual) return null;
-    const troca = await trocarSlotSemTrava(escolhida.id, motivo, estado);
+    // Opening a session does not wait for a CLI renewal: an expired stored login is proven by the background check.
+    const troca = await trocarSlotSemTrava(escolhida.id, motivo, estado, { provar: false });
     // Só uma troca de verdade conta: uma tentativa que não mudou nada não pode encerrar a escolha à mão nem a calma.
     if (troca.mudou) estado.ultimaTroca = Date.now();
     contas.escreverJson(ARQ_ESTADO, estado);
@@ -1084,6 +1308,9 @@ module.exports = {
   prontaParaAgentes,
   loginGuardado,
   loginUtilizavel,
+  provaAdiada,
+  contaRealVistaNoSlot,
+  provarLoginGuardado,
   loginVencido,
   conferirLogin,
   resultadoDoPerfil,

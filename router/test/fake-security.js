@@ -22,6 +22,7 @@ function rodar([comando, ...args]) {
   const o = opcoes(args);
   const lista = itens();
   if (comando === 'find-generic-password') {
+    if (process.env.FAKE_SECURITY_TRAVADO) return 36;
     const item = lista.find(acha(o));
     if (!item) return 44;
     if (o['-w']) process.stdout.write(`${item.texto}\n`);

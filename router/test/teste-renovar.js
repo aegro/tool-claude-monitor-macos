@@ -15,6 +15,8 @@ const contas = require('../lib/contas');
 const renovar = require('../lib/renovar');
 
 const hora = 3600 * 1000;
+const notificacoes = [];
+contas.notificar = (titulo, texto) => notificacoes.push({ titulo, texto });
 
 function configurar() {
   fs.writeFileSync(
@@ -25,7 +27,7 @@ function configurar() {
   return contas.carregarConfig();
 }
 
-function cenario({ vencidas = ['parada'], emUso = {}, renova = true } = {}) {
+function cenario({ vencidas = ['parada'], emUso = {}, renova = true, saida = null } = {}) {
   const tokens = {};
   for (const id of ['principal', 'parada', 'viva']) {
     tokens[id] = { accessToken: `a-${id}`, refreshToken: `r-${id}`, expiresAt: Date.now() + (vencidas.includes(id) ? -hora : hora) };
@@ -38,7 +40,7 @@ function cenario({ vencidas = ['parada'], emUso = {}, renova = true } = {}) {
       const id = path.basename(dir);
       rodou.push(id);
       if (renova) tokens[id] = { ...tokens[id], expiresAt: Date.now() + 8 * hora };
-      return { ok: true };
+      return saida ? { ok: true, saida } : { ok: true };
     },
   };
   return { deps, rodou, tokens };
@@ -81,6 +83,31 @@ const testes = {
     assert.deepStrictEqual(rodou, ['parada']);
     await renovar.renovarParadas({ deps, forcar: true });
     assert.deepStrictEqual(rodou, ['parada', 'parada']);
+  },
+
+  async falhaComSaidaDoCliGuardaOMotivoEAvisaUmaVez() {
+    configurar();
+    notificacoes.length = 0;
+    const { deps } = cenario({ renova: false, saida: 'Login reached its time limit · Please run /login' });
+    const r = await renovar.renovarParadas({ deps });
+    assert.strictEqual(r.contas.parada.erro, 'the CLI ran but the token is still expired: Login reached its time limit · Please run /login');
+    assert.strictEqual(notificacoes.length, 1);
+    assert.match(notificacoes[0].texto, /claude-accounts login parada/);
+    await renovar.renovarParadas({ deps, forcar: true });
+    assert.strictEqual(notificacoes.length, 1);
+  },
+
+  async cliQueSaiBemContaAUltimaLinha() {
+    const bin = path.join(raiz, 'claude-saida.sh');
+    fs.writeFileSync(bin, '#!/bin/sh\necho "uso"\necho "Login reached its time limit"\nexit 0\n', { mode: 0o755 });
+    const r = await renovar.rodarUsage(path.join(raiz, 'pasta'), { prazoMs: 5000, comando: bin });
+    assert.deepStrictEqual(r, { ok: true, saida: 'Login reached its time limit' });
+  },
+
+  saidaDoCliSemSegredo() {
+    assert.strictEqual(renovar.semSegredo('token sk-ant-oat01-abc_DEF-123 recusado'), 'token [redacted] recusado');
+    assert.strictEqual(renovar.semSegredo(`x ${'a'.repeat(50)} y`), 'x [redacted] y');
+    assert.strictEqual(renovar.semSegredo('Login reached its time limit · Please run /login'), 'Login reached its time limit · Please run /login');
   },
 
   async loginValidoNaoRoda() {

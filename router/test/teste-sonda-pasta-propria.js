@@ -52,13 +52,14 @@ function leituraAnterior(id, usado, em) {
   fs.writeFileSync(path.join(contas.DIR_ESTADO, 'uso.json'), JSON.stringify(cache));
 }
 
-async function comUso(fn, { recusar = [] } = {}) {
+async function comUso(fn, { recusar = [], limitar = [] } = {}) {
   const original = global.fetch;
   const lidos = [];
   global.fetch = async (_url, { headers }) => {
     const dono = headers.Authorization.replace('Bearer token-', '');
     lidos.push(dono);
     if (recusar.includes(dono)) return { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) };
+    if (limitar.includes(dono)) return { ok: false, status: 429, headers: { get: () => '300' }, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => ({ seven_day: { utilization: USADO[dono], resets_at: new Date(daqui).toISOString() } }) };
   };
   try {
@@ -111,6 +112,22 @@ const testes = {
     assert.deepStrictEqual(lidos, []);
     assert.strictEqual(resultado.ok, false);
     assert.strictEqual(resultado.usoDe, antes);
+  },
+  async pastaDaContaComLoginDeOutraDaFilaNaoEUsadaMesmoComOClaudeJsonTrocado() {
+    cenario({ principal: vencido, propria: daqui, donaDaPropria: 'outra', usaPastaPropriaParaOutra: true });
+    fs.writeFileSync(path.join(process.env.HOME, '.claude.json'), JSON.stringify({ oauthAccount: contaDe('outra') }));
+    const { resultado, lidos } = await comUso(() => contas.lerUso('squad', { maxIdadeMs: 0 }));
+    assert.deepStrictEqual(lidos, []);
+    assert.strictEqual(resultado.ok, false);
+  },
+  async limiteNaPastaDaContaGuardaAEspera() {
+    cenario({ principal: vencido, propria: daqui });
+    const primeira = await comUso(() => contas.lerUso('squad', { maxIdadeMs: 0 }), { limitar: ['propria'] });
+    assert.deepStrictEqual(primeira.lidos, ['propria']);
+    assert.strictEqual(primeira.resultado.limitada, true);
+    assert.ok(primeira.resultado.esperarAte > Date.now());
+    const segunda = await comUso(() => contas.lerUso('squad', { maxIdadeMs: 0 }), { limitar: ['propria'] });
+    assert.deepStrictEqual(segunda.lidos, []);
   },
   async contaForaDoPrincipalNaoTemOutraPasta() {
     cenario({ principal: daqui, propria: daqui });

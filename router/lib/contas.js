@@ -678,9 +678,10 @@ function compararContas(a, b, ordem, cfg = carregarConfig(), agora = Date.now())
 
 async function credencialDaPastaPropria(id, cfg = carregarConfig()) {
   if (!usaDirPadrao(id, cfg)) return null;
-  const dir = path.join(DIR_CONTAS, id);
+  const dir = dirPropria(id, cfg);
   const chave = chaveDaConta((lerJson(path.join(dir, '.claude.json'), {}) || {}).oauthAccount);
   if (!chave || !chavesDaConta(id, cfg).includes(chave)) return null;
+  if (outrasDaFila(id, cfg).some((outra) => chavesDaConta(outra, cfg).includes(chave))) return null;
   const bruto = await lerItemDaPasta(dir, servicoDoDir(dir));
   let credencial = null;
   try {
@@ -698,7 +699,8 @@ async function sondar(id, cfg = carregarConfig(), credencialDada = null) {
   const propria = await credencialDaPastaPropria(id, cfg);
   if (!propria) return leitura;
   const daPasta = await sondarCom(propria.credencial);
-  return daPasta.ok ? { ...daPasta, pasta: propria.dir } : leitura;
+  if (daPasta.ok) return { ...daPasta, pasta: propria.dir };
+  return daPasta.limitada ? { ...leitura, limitada: true, esperarAte: daPasta.esperarAte } : leitura;
 }
 
 async function sondarCom(credencial) {

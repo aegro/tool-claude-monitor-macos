@@ -676,15 +676,41 @@ function compararContas(a, b, ordem, cfg = carregarConfig(), agora = Date.now())
   return ordem.indexOf(a.id) - ordem.indexOf(b.id);
 }
 
+async function credencialDaPastaPropria(id, cfg = carregarConfig()) {
+  if (!usaDirPadrao(id, cfg)) return null;
+  const dir = dirPropria(id, cfg);
+  const chave = chaveDaConta((lerJson(path.join(dir, '.claude.json'), {}) || {}).oauthAccount);
+  if (!chave || !chavesDaConta(id, cfg).includes(chave)) return null;
+  if (outrasDaFila(id, cfg).some((outra) => chavesDaConta(outra, cfg).includes(chave))) return null;
+  const bruto = await lerItemDaPasta(dir, servicoDoDir(dir));
+  let credencial = null;
+  try {
+    credencial = bruto ? JSON.parse(bruto.trim()).claudeAiOauth || null : null;
+  } catch {
+    return null;
+  }
+  if (!credencial || !credencial.accessToken || (credencial.expiresAt && credencial.expiresAt <= Date.now())) return null;
+  return { credencial, dir };
+}
+
 async function sondar(id, cfg = carregarConfig(), credencialDada = null) {
+  const leitura = await sondarCom(credencialDada || (await lerCredencial(id, cfg)));
+  if (credencialDada || leitura.ok || !(leitura.vencida || leitura.erro === 'HTTP 401')) return leitura;
+  const propria = await credencialDaPastaPropria(id, cfg);
+  if (!propria) return leitura;
+  const daPasta = await sondarCom(propria.credencial);
+  if (daPasta.ok) return { ...daPasta, pasta: propria.dir };
+  return daPasta.limitada ? { ...leitura, limitada: true, esperarAte: daPasta.esperarAte } : leitura;
+}
+
+async function sondarCom(credencial) {
   const inicio = Date.now();
-  const credencial = credencialDada || (await lerCredencial(id, cfg));
   if (!credencial || !credencial.accessToken) {
     return { ok: false, erro: 'sem login', semLogin: true, verificadoEm: Date.now() };
   }
   const base = { plano: credencial.subscriptionType || null };
   if (credencial.expiresAt && credencial.expiresAt <= Date.now()) {
-    return { ...base, ok: false, erro: 'token expired, refreshes when the account is used', verificadoEm: Date.now() };
+    return { ...base, ok: false, erro: 'token expired, refreshes when the account is used', vencida: true, verificadoEm: Date.now() };
   }
   try {
     const resposta = await fetch(URL_USO, {
@@ -1168,6 +1194,7 @@ module.exports = {
   rotuloDoLogin,
   contasDuplicadas,
   sondar,
+  credencialDaPastaPropria,
   lerUso,
   folgaDe,
   folgaPorHora,

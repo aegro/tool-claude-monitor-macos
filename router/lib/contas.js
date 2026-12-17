@@ -1069,8 +1069,10 @@ const PASTAS_DO_SISTEMA = ['/opt/homebrew/bin', '/usr/local/bin'];
 
 // O claude dali pode ser o shim do npm (#!/usr/bin/env node), que precisa achar o node do Homebrew. As pastas entram
 // no fim do PATH do processo, uma vez, ao carregar o módulo: todo spawn do claude herda process.env.
+// Sem PATH no ambiente, o spawn procura em /usr/bin:/bin; o caminho do sistema entra antes, para security, osascript
+// e ps continuarem achados.
 {
-  const atuais = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const atuais = (process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(path.delimiter).filter(Boolean);
   const faltam = PASTAS_DO_SISTEMA.filter((d) => !atuais.includes(d));
   if (faltam.length) process.env.PATH = [...atuais, ...faltam].join(path.delimiter);
 }

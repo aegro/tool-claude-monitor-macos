@@ -459,7 +459,23 @@ const testes = {
       env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: `/opt/homebrew/bin:${launchd}` },
       encoding: 'utf8',
     });
+    assert.strictEqual(comHomebrew.status, 0, comHomebrew.stderr);
     assert.strictEqual(comHomebrew.stdout, `/opt/homebrew/bin:${launchd}:/usr/local/bin`);
+  },
+
+  // Sem PATH no ambiente, o spawn do Node procura em /usr/bin:/bin. Se a mutação gravasse só as pastas do Homebrew,
+  // security, osascript e ps passariam a dar ENOENT: o caminho padrão do sistema entra antes delas.
+  semPathNoAmbienteOCaminhoDoSistemaContinua() {
+    const home = fs.mkdtempSync(path.join(raiz, 'home-sem-path-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    const codigo = `require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.stdout.write(process.env.PATH)`;
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin');
   },
 
   avisoDeTrocaDizOMotivoEAHoraDaVolta() {

@@ -420,6 +420,64 @@ const testes = {
     assert.strictEqual(fs.readFileSync(marca, 'utf8'), '--version\n');
   },
 
+  // O Monitor aberto pelo Finder ou pelos Login Items herda o PATH do launchd (/usr/bin:/bin:/usr/sbin:/sbin):
+  // o claude do Homebrew fica de fora e o login do painel falhava com "binário do claude não encontrado".
+  // Num processo à parte, com um HOME falso: o ~/.local/bin/claude da máquina (o instalador nativo põe o binário ali)
+  // vem antes do PATH e das pastas do sistema, e faria o teste achar esse em vez do falso.
+  oClaudeDoHomebrewSeAchaComOPathDoLaunchd() {
+    const falso = binarioFalso('claude', '#!/bin/sh\nexit 0\n');
+    const home = fs.mkdtempSync(path.join(raiz, 'home-launchd-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    // O módulo completa o PATH com as pastas reais ao carregar; volta ao do launchd para só a pasta falsa valer.
+    const codigo =
+      `const contas = require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin'; ` +
+      `process.stdout.write(contas.resolverClaude([${JSON.stringify(path.dirname(falso))}]))`;
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, falso);
+  },
+
+  // O claude do Homebrew pode ser o shim do npm (#!/usr/bin/env node): achar o binário não basta, o filho precisa
+  // achar o node. As pastas do sistema entram no fim do PATH do processo, que todo spawn do claude herda.
+  oPathDoLaunchdGanhaAsPastasDoSistemaNoFim() {
+    const home = fs.mkdtempSync(path.join(raiz, 'home-launchd-path-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    const codigo = `require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.stdout.write(process.env.PATH)`;
+    const launchd = '/usr/bin:/bin:/usr/sbin:/sbin';
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: launchd },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, `${launchd}:/opt/homebrew/bin:/usr/local/bin`);
+    const comHomebrew = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: `/opt/homebrew/bin:${launchd}` },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(comHomebrew.status, 0, comHomebrew.stderr);
+    assert.strictEqual(comHomebrew.stdout, `/opt/homebrew/bin:${launchd}:/usr/local/bin`);
+  },
+
+  // Sem PATH no ambiente, o spawn do Node procura em /usr/bin:/bin. Se a mutação gravasse só as pastas do Homebrew,
+  // security, osascript e ps passariam a dar ENOENT: o caminho padrão do sistema entra antes delas.
+  semPathNoAmbienteOCaminhoDoSistemaContinua() {
+    const home = fs.mkdtempSync(path.join(raiz, 'home-sem-path-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    const codigo = `require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.stdout.write(process.env.PATH)`;
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin');
+  },
+
   avisoDeTrocaDizOMotivoEAHoraDaVolta() {
     const agora = new Date(2026, 9, 8, 16, 31).getTime();
     const volta = new Date(2026, 9, 8, 18, 59).getTime();

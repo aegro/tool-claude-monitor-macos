@@ -1063,7 +1063,11 @@ function executavel(arquivo) {
   }
 }
 
-function resolverClaude() {
+// Um app aberto pelo Finder ou pelos Login Items herda o PATH do launchd, sem o Homebrew: sem estas pastas, o
+// login do painel não achava o claude instalado pelo cask. O PATH vem antes, para valer o claude de quem chama.
+const PASTAS_DO_SISTEMA = ['/opt/homebrew/bin', '/usr/local/bin'];
+
+function resolverClaude(pastasDoSistema = PASTAS_DO_SISTEMA) {
   const cfg = carregarConfig();
   const lancador = path.resolve(__dirname, '..', 'bin', 'claude-auto');
   const candidatos = [
@@ -1071,6 +1075,7 @@ function resolverClaude() {
     cfg.claudeBin && expandir(cfg.claudeBin),
     path.join(HOME, '.local', 'bin', 'claude'),
     ...(process.env.PATH || '').split(path.delimiter).map((d) => d && path.join(d, 'claude')),
+    ...pastasDoSistema.map((d) => path.join(d, 'claude')),
   ].filter(Boolean);
   for (const candidato of candidatos) {
     if (!executavel(candidato)) continue;

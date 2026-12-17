@@ -420,6 +420,19 @@ const testes = {
     assert.strictEqual(fs.readFileSync(marca, 'utf8'), '--version\n');
   },
 
+  // O Monitor aberto pelo Finder ou pelos Login Items herda o PATH do launchd (/usr/bin:/bin:/usr/sbin:/sbin):
+  // o claude do Homebrew fica de fora e o login do painel falhava com "binário do claude não encontrado".
+  oClaudeDoHomebrewSeAchaComOPathDoLaunchd() {
+    const falso = binarioFalso('claude', '#!/bin/sh\nexit 0\n');
+    const pathAntes = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+    try {
+      assert.strictEqual(contas.resolverClaude([path.dirname(falso)]), falso);
+    } finally {
+      process.env.PATH = pathAntes;
+    }
+  },
+
   avisoDeTrocaDizOMotivoEAHoraDaVolta() {
     const agora = new Date(2026, 9, 8, 16, 31).getTime();
     const volta = new Date(2026, 9, 8, 18, 59).getTime();

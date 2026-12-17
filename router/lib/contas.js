@@ -1067,6 +1067,14 @@ function executavel(arquivo) {
 // login do painel não achava o claude instalado pelo cask. O PATH vem antes, para valer o claude de quem chama.
 const PASTAS_DO_SISTEMA = ['/opt/homebrew/bin', '/usr/local/bin'];
 
+// O claude dali pode ser o shim do npm (#!/usr/bin/env node), que precisa achar o node do Homebrew. As pastas entram
+// no fim do PATH do processo, uma vez, ao carregar o módulo: todo spawn do claude herda process.env.
+{
+  const atuais = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const faltam = PASTAS_DO_SISTEMA.filter((d) => !atuais.includes(d));
+  if (faltam.length) process.env.PATH = [...atuais, ...faltam].join(path.delimiter);
+}
+
 function resolverClaude(pastasDoSistema = PASTAS_DO_SISTEMA) {
   const cfg = carregarConfig();
   const lancador = path.resolve(__dirname, '..', 'bin', 'claude-auto');

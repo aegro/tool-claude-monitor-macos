@@ -429,13 +429,37 @@ const testes = {
     const home = fs.mkdtempSync(path.join(raiz, 'home-launchd-'));
     const accounts = path.join(home, '.claude-accounts');
     fs.mkdirSync(accounts, { recursive: true });
-    const codigo = `process.stdout.write(require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}).resolverClaude([${JSON.stringify(path.dirname(falso))}]))`;
+    // O módulo completa o PATH com as pastas reais ao carregar; volta ao do launchd para só a pasta falsa valer.
+    const codigo =
+      `const contas = require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin'; ` +
+      `process.stdout.write(contas.resolverClaude([${JSON.stringify(path.dirname(falso))}]))`;
     const r = spawnSync(process.execPath, ['-e', codigo], {
       env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
       encoding: 'utf8',
     });
     assert.strictEqual(r.status, 0, r.stderr);
     assert.strictEqual(r.stdout, falso);
+  },
+
+  // O claude do Homebrew pode ser o shim do npm (#!/usr/bin/env node): achar o binário não basta, o filho precisa
+  // achar o node. As pastas do sistema entram no fim do PATH do processo, que todo spawn do claude herda.
+  oPathDoLaunchdGanhaAsPastasDoSistemaNoFim() {
+    const home = fs.mkdtempSync(path.join(raiz, 'home-launchd-path-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    const codigo = `require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}); process.stdout.write(process.env.PATH)`;
+    const launchd = '/usr/bin:/bin:/usr/sbin:/sbin';
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: launchd },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, `${launchd}:/opt/homebrew/bin:/usr/local/bin`);
+    const comHomebrew = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: `/opt/homebrew/bin:${launchd}` },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(comHomebrew.stdout, `/opt/homebrew/bin:${launchd}:/usr/local/bin`);
   },
 
   avisoDeTrocaDizOMotivoEAHoraDaVolta() {

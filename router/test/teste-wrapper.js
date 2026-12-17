@@ -422,15 +422,20 @@ const testes = {
 
   // O Monitor aberto pelo Finder ou pelos Login Items herda o PATH do launchd (/usr/bin:/bin:/usr/sbin:/sbin):
   // o claude do Homebrew fica de fora e o login do painel falhava com "binário do claude não encontrado".
+  // Num processo à parte, com um HOME falso: o ~/.local/bin/claude da máquina (o instalador nativo põe o binário ali)
+  // vem antes do PATH e das pastas do sistema, e faria o teste achar esse em vez do falso.
   oClaudeDoHomebrewSeAchaComOPathDoLaunchd() {
     const falso = binarioFalso('claude', '#!/bin/sh\nexit 0\n');
-    const pathAntes = process.env.PATH;
-    process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
-    try {
-      assert.strictEqual(contas.resolverClaude([path.dirname(falso)]), falso);
-    } finally {
-      process.env.PATH = pathAntes;
-    }
+    const home = fs.mkdtempSync(path.join(raiz, 'home-launchd-'));
+    const accounts = path.join(home, '.claude-accounts');
+    fs.mkdirSync(accounts, { recursive: true });
+    const codigo = `process.stdout.write(require(${JSON.stringify(path.join(__dirname, '../lib/contas'))}).resolverClaude([${JSON.stringify(path.dirname(falso))}]))`;
+    const r = spawnSync(process.execPath, ['-e', codigo], {
+      env: { HOME: home, CLAUDE_AUTO_HOME: accounts, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout, falso);
   },
 
   avisoDeTrocaDizOMotivoEAHoraDaVolta() {

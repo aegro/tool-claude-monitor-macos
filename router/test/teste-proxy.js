@@ -608,6 +608,142 @@ async function loginFeitoDepoisLevaASessaoParaAPastaPropria() {
   assert.deepStrictEqual(trocas, [['principal', 'saiu-do-claude']]);
 }
 
+// Duas contas em organizações diferentes (a Team da empresa e uma pessoal, por exemplo), e o transcript da sessão
+// dizendo em qual delas ela nasceu, como o Claude Code grava na primeira linha.
+function duasOrganizacoes(amb) {
+  logarEmail(amb, 'principal', 'a@aegro.com.br', 'u', 'org-empresa');
+  logarEmail(amb, 'segunda', 'a@aegro.com.br', 'u', 'org-pessoal');
+}
+
+function gravarDonoDaSessao(amb, sessao, organizationUuid) {
+  const pasta = path.join(amb.casa, '.claude', 'projects', '-projeto');
+  fs.mkdirSync(pasta, { recursive: true });
+  fs.writeFileSync(path.join(pasta, `${sessao}.jsonl`), [
+    JSON.stringify({ type: 'session-owner', accountUuid: 'u', organizationUuid, via: 'login', sessionId: sessao }),
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', sessionId: sessao }),
+  ].join('\n') + '\n');
+}
+
+async function voltaParaAPreferidaNaoLevaSessaoDeOutraOrganizacao() {
+  const amb = ambiente({
+    uso: { principal: leitura(30), segunda: leitura(10) },
+    esgotadas: { principal: esgotadaPorUmaHora() },
+    config: { preferida: 'principal' },
+  });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const s = iniciar(amb, [`--session-id=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  fs.writeFileSync(path.join(amb.home, '.estado', 'esgotadas.json'), '{}');
+  s.enviar(usuario('oi'));
+  const primeiro = await s.esperar((m) => m.type === 'result');
+  await esperarMs(1500);
+  s.enviar(usuario('de novo'));
+  const segundo = await s.esperar((m) => m.type === 'result' && m !== primeiro);
+  s.filho.stdin.end();
+  await s.saida;
+
+  assert.deepStrictEqual([primeiro.result, segundo.result], ['ok de segunda', 'ok de segunda']);
+  assert.strictEqual(lerTrocas(amb).length, 0, 'a preferida é de outra organização e não continuaria a sessão');
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['segunda']);
+}
+
+async function retomadaAbreNaContaDaOrganizacaoDaSessao() {
+  const amb = ambiente({ uso: { principal: leitura(10), segunda: leitura(60) }, config: { preferida: 'principal' } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const s = iniciar(amb, [`--resume=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+
+  assert.strictEqual(resultado.result, 'ok de segunda', 'a preferida é de outra organização: a sessão abre na dela');
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['segunda']);
+}
+
+async function retomadaSemContaDaOrganizacaoAbrePelaEscolhaDeSempre() {
+  const amb = ambiente({ uso: { principal: leitura(10), segunda: leitura(60) }, esgotadas: { segunda: esgotadaPorUmaHora() } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const s = iniciar(amb, [`--resume=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['principal']);
+}
+
+async function limiteSemContaDaMesmaOrganizacaoRepassaOErro() {
+  const amb = ambiente({ limitadas: 'principal' });
+  duasOrganizacoes(amb);
+  const s = iniciar(amb, [`--session-id=${crypto.randomUUID()}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.strictEqual(resultado.is_error, true, 'a outra conta é de outra organização: o erro chega ao host');
+  assert.strictEqual(lerTrocas(amb).length, 0);
+}
+
+async function terminalRetomaNaContaDaOrganizacaoDaSessao() {
+  const amb = ambiente({ uso: { principal: leitura(10), segunda: leitura(60) }, config: { preferida: 'principal' } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const filho = spawn(path.join(RAIZ, 'bin', 'claude-auto'), ['-p', '--resume', sessao], { env: amb.env, cwd: amb.dir, stdio: ['pipe', 'ignore', 'inherit'] });
+  filho.stdin.end();
+  await new Promise((resolve) => filho.on('exit', resolve));
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['segunda']);
+}
+
+async function retomadaSemDonoNoTranscriptTrocaComoAntes() {
+  const amb = ambiente({ limitadas: 'principal', uso: { principal: leitura(10), segunda: leitura(60) }, config: { preferida: 'principal' } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  const pasta = path.join(amb.casa, '.claude', 'projects', '-projeto');
+  fs.mkdirSync(pasta, { recursive: true });
+  fs.writeFileSync(path.join(pasta, `${sessao}.jsonl`), JSON.stringify({ type: 'queue-operation', sessionId: sessao }) + '\n');
+  const s = iniciar(amb, [`--resume=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.strictEqual(resultado.result, 'ok de segunda', 'sessão de antes do dono no transcript troca entre organizações como antes');
+  assert.strictEqual(lerTrocas(amb).length, 1);
+}
+
+async function terminalContinueRetomaNaContaDaOrganizacaoDaSessao() {
+  const amb = ambiente({ uso: { principal: leitura(10), segunda: leitura(60) }, config: { preferida: 'principal' } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  const pasta = path.join(amb.casa, '.claude', 'projects', fs.realpathSync(amb.dir).replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(pasta, { recursive: true });
+  fs.writeFileSync(path.join(pasta, `${sessao}.jsonl`), JSON.stringify({ type: 'session-owner', organizationUuid: 'org-pessoal', sessionId: sessao }) + '\n');
+  const filho = spawn(path.join(RAIZ, 'bin', 'claude-auto'), ['-p', '--continue'], { env: amb.env, cwd: amb.dir, stdio: ['pipe', 'ignore', 'inherit'] });
+  filho.stdin.end();
+  await new Promise((resolve) => filho.on('exit', resolve));
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['segunda']);
+}
+
+async function trocaDoTerminalFicaNaOrganizacaoDaSessao() {
+  const amb = ambiente({ contas: ['principal', 'segunda', 'terceira'], uso: { principal: leitura(10), segunda: leitura(5), terceira: leitura(60) } });
+  duasOrganizacoes(amb);
+  logarEmail(amb, 'terceira', 'c@aegro.com.br', 'uc', 'org-pessoal');
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const saida = execFileSync(path.join(RAIZ, 'bin', 'claude-accounts'), ['_trocar', '--de', 'segunda', '--motivo', 'five_hour', '--sessao', sessao], { env: amb.env, encoding: 'utf8' });
+  assert.strictEqual(JSON.parse(saida).para, 'terceira', 'a principal tem mais folga, mas é de outra organização');
+}
+
 const ARQ_DA_THREAD = (amb, nome) => path.join(amb.home, '.estado', 't3-threads', `${nome}.json`);
 const lerThread = (amb, nome) => JSON.parse(fs.readFileSync(ARQ_DA_THREAD(amb, nome), 'utf8'));
 
@@ -619,8 +755,9 @@ function logarEmail(amb, conta, email, accountUuid, organizationUuid) {
 
 async function threadDoT3GravaAContaNaAberturaEEmCadaTroca() {
   const amb = ambiente({ limitadas: 'principal', extra: { T3CODE_THREAD_ID: 'mcp:thread-1' } });
+  // Duas contas da mesma organização: só entre elas a sessão pode trocar.
   logarEmail(amb, 'principal', 'a@aegro.com.br', 'ua', 'oa');
-  logarEmail(amb, 'segunda', 'b@aegro.com.br', 'ub', 'ob');
+  logarEmail(amb, 'segunda', 'b@aegro.com.br', 'ub', 'oa');
   const sessao = crypto.randomUUID();
   const s = iniciar(amb, [`--session-id=${sessao}`]);
   s.enviar(pedido('init-1', { subtype: 'initialize' }));
@@ -644,7 +781,7 @@ async function threadDoT3GravaAContaNaAberturaEEmCadaTroca() {
   assert.strictEqual(trocada.conta, 'segunda');
   assert.strictEqual(trocada.nome, 'Segunda');
   assert.strictEqual(trocada.email, 'b@aegro.com.br');
-  assert.strictEqual(trocada.chave, 'ub:ob');
+  assert.strictEqual(trocada.chave, 'ub:oa');
   assert.ok(trocada.desde > aberta.desde, 'a hora em que a thread passou à conta nova muda');
   assert.strictEqual(trocada.sessao, sessao);
 
@@ -823,7 +960,7 @@ function arquivoDaThreadEPrivadoENaoSaiDaPasta() {
 }
 
 (async () => {
-  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria, threadDoT3GravaAContaNaAberturaEEmCadaTroca, semThreadDoT3NadaEGravado, arquivosVelhosDeThreadsSaemNaAbertura, threadDoT3SegueAContaQueEntrouNoClaude, routerAntigoQueSaiNaoEncerraOArquivoDoNovo, routerVivoRetomaOArquivoQueOutroGravou, routerQueEstaSaindoNaoTomaOArquivoDeOutro, gravacaoQueFalhaETentadaDeNovo, claudeAutoAbertoDeDentroDaThreadNaoGrava, identidadeDaPrincipalNaPastaPropriaSaiDaPasta, loginNovoNaMesmaContaRegravaOEmail, configQuebradaNoMeioDaSessaoNaoDerrubaORouter, arquivoDaThreadEPrivadoENaoSaiDaPasta];
+  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, voltaParaAPreferidaNaoLevaSessaoDeOutraOrganizacao, retomadaAbreNaContaDaOrganizacaoDaSessao, retomadaSemContaDaOrganizacaoAbrePelaEscolhaDeSempre, limiteSemContaDaMesmaOrganizacaoRepassaOErro, terminalRetomaNaContaDaOrganizacaoDaSessao, retomadaSemDonoNoTranscriptTrocaComoAntes, terminalContinueRetomaNaContaDaOrganizacaoDaSessao, trocaDoTerminalFicaNaOrganizacaoDaSessao, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria, threadDoT3GravaAContaNaAberturaEEmCadaTroca, semThreadDoT3NadaEGravado, arquivosVelhosDeThreadsSaemNaAbertura, threadDoT3SegueAContaQueEntrouNoClaude, routerAntigoQueSaiNaoEncerraOArquivoDoNovo, routerVivoRetomaOArquivoQueOutroGravou, routerQueEstaSaindoNaoTomaOArquivoDeOutro, gravacaoQueFalhaETentadaDeNovo, claudeAutoAbertoDeDentroDaThreadNaoGrava, identidadeDaPrincipalNaPastaPropriaSaiDaPasta, loginNovoNaMesmaContaRegravaOEmail, configQuebradaNoMeioDaSessaoNaoDerrubaORouter, arquivoDaThreadEPrivadoENaoSaiDaPasta];
   let falhas = 0;
   for (const cenario of cenarios) {
     try {

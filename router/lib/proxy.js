@@ -2,7 +2,7 @@
 
 const { spawn } = require('child_process');
 const contas = require('./contas');
-const { valorDaFlag, argsDeRetomada } = require('./args');
+const { valorDaFlag, temFlag, argsDeRetomada } = require('./args');
 const { publicadorDaThreadAtual } = require('./t3-thread');
 
 // A sessão da conta do ~/.claude que saiu da pasta própria porque o login de lá foi recusado: mesma conta.
@@ -24,6 +24,7 @@ const RESULTADO_DE_LOGIN = /invalid api key|run \/login/i;
 const FERRAMENTAS_RASTREADAS = new Set(['Agent', 'Task', 'Workflow']);
 const STATUS_FINAIS = new Set(['completed', 'failed', 'killed', 'stopped']);
 const INTERVALO_DE_VOLTA_MS = 60 * 1000;
+const PRAZO_DA_ORG_MS = 30 * 1000;
 
 function divisorDeLinhas(aoReceber) {
   let resto = '';
@@ -95,6 +96,12 @@ class Proxy {
     this.encerrando = false;
     this.naPastaPropria = false;
     this.contaDaAbertura = null;
+    // A organização dona da sessão (do transcript, relido no máximo a cada PRAZO_DA_ORG_MS enquanto não aparece) e a
+    // do login com que uma sessão nova abriu. Numa retomada sem dono no transcript, a organização fica desconhecida.
+    this.retomada = ['--resume', '-r', '--continue', '-c'].some((f) => temFlag(args, f));
+    this.orgDaSessao = null;
+    this.orgLidaEm = 0;
+    this.orgDaAbertura = undefined;
     this.threadT3 = publicadorDaThreadAtual();
     // Contas cujo login na pasta própria foi recusado nesta sessão: ela volta a abrir no ~/.claude.
     this.loginProprioRecusado = new Set();
@@ -103,7 +110,7 @@ class Proxy {
   async iniciar() {
     let escolha;
     try {
-      escolha = this.contaInicial ? { escolhida: this.contaInicial, folga: 'fixada' } : await contas.escolher();
+      escolha = await this.escolhaInicial();
     } catch (e) {
       contas.log(`stream: falha ao escolher conta (${e.message}); usando principal`);
       escolha = { escolhida: contas.principal(), folga: null };
@@ -126,6 +133,57 @@ class Proxy {
     this.geracao = 1;
     this.lancar(this.args);
     this.publicarContaDaThread();
+  }
+
+  // Retomando uma sessão que já existe, a conta tem de ser da organização dona dela: o Claude Code recusa continuar
+  // com o login de outra. Sem conta dessa organização que sirva, vale a escolha de sempre, e o Claude Code mostra a
+  // recusa com a opção de continuar numa cópia.
+  async escolhaInicial() {
+    const deOutraOrg = this.excluindoOutraOrg();
+    if (this.contaInicial && !deOutraOrg.includes(this.contaInicial)) return { escolhida: this.contaInicial, folga: 'fixada' };
+    if (deOutraOrg.length) {
+      const escolha = await contas.escolher({ excluir: deOutraOrg });
+      if (escolha.escolhida) {
+        if (this.contaInicial) {
+          // A fixação cede à organização da sessão; daqui em diante a sessão segue as regras de qualquer outra.
+          contas.log(`stream: ${this.contaInicial} é de outra organização que a sessão ${this.sessionId}; abrindo em ${escolha.escolhida}`);
+          this.contaInicial = null;
+        }
+        return escolha;
+      }
+      contas.log(`stream: nenhuma conta da organização da sessão ${this.sessionId} disponível; abrindo pela escolha de sempre`);
+    }
+    return this.contaInicial ? { escolhida: this.contaInicial, folga: 'fixada' } : contas.escolher();
+  }
+
+  // A organização dona desta sessão: a do transcript, guardada assim que ele aparece; antes dele (sessão nova), a do
+  // login com que ela abriu.
+  orgDona() {
+    if (!this.orgDaSessao && Date.now() - this.orgLidaEm >= PRAZO_DA_ORG_MS) {
+      this.orgLidaEm = Date.now();
+      this.orgDaSessao = contas.orgDonaDaSessao(this.sessionId || this.sessaoContinuada());
+    }
+    return this.orgDaSessao || this.orgDaAbertura || null;
+  }
+
+  // `--continue` sem id: a sessão mais recente da pasta de trabalho, que é a que o Claude Code vai retomar.
+  sessaoContinuada() {
+    if (this.continuada === undefined) {
+      const continua = ['--continue', '-c'].some((f) => temFlag(this.args, f));
+      this.continuada = continua ? contas.sessaoMaisRecenteDaPasta(process.cwd()) : null;
+    }
+    return this.continuada;
+  }
+
+  // `excluir` mais as contas da fila que são de outra organização que a desta sessão.
+  excluindoOutraOrg(excluir = []) {
+    let deOutra = [];
+    try {
+      deOutra = contas.contasDeOutraOrg(this.orgDona());
+    } catch (e) {
+      contas.log(`stream: ler a organização da sessão falhou: ${e.message}`);
+    }
+    return [...new Set([...excluir, ...deOutra])];
   }
 
   publicarContaDaThread() {
@@ -163,6 +221,13 @@ class Proxy {
     this.naPastaPropria = Boolean(env.CLAUDE_CONFIG_DIR) && contas.usaDirPadrao(this.conta, cfg);
     // A conta em que esta abertura foi feita: `this.conta` segue a do ~/.claude quando a sessão não tem para onde ir.
     this.contaDaAbertura = this.conta;
+    if (this.orgDaAbertura === undefined) {
+      try {
+        this.orgDaAbertura = this.retomada ? null : contas.orgDaPasta(env.CLAUDE_CONFIG_DIR) || contas.orgDaConta(this.conta, cfg);
+      } catch {
+        this.orgDaAbertura = null;
+      }
+    }
     const filho = spawn(contas.resolverClaude(), args, {
       env,
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -413,14 +478,14 @@ class Proxy {
       this.conta = this.contaQueGasta();
       contas.log(`stream: gatilho ${gatilho.motivo} na conta ${this.conta}`);
       contas.marcarEsgotada(this.conta, gatilho.ate, gatilho.motivo);
-      const escolha = await contas.escolher({ excluir: [this.conta] });
+      const escolha = await contas.escolher({ excluir: this.excluindoOutraOrg([this.conta]) });
       if (geracao !== this.geracao) return;
       if (this.encerrando) {
         this.liberarRetido();
         return;
       }
       if (!escolha.escolhida) {
-        contas.log('stream: nenhuma outra conta disponível; repassando o erro');
+        contas.log('stream: nenhuma outra conta disponível na organização da sessão; repassando o erro');
         this.liberarRetido();
         return;
       }
@@ -538,7 +603,7 @@ class Proxy {
         this.preventivaPendente = true;
         return;
       }
-      const escolha = await contas.escolher({ excluir: [this.conta] });
+      const escolha = await contas.escolher({ excluir: this.excluindoOutraOrg([this.conta]) });
       if (!escolha.escolhida || (escolha.folga ?? 0) <= folga) return;
       if (this.trocando || this.avaliando || this.emTurno || this.tarefas.size || this.encerrando) return;
       this.preventivaPendente = false;
@@ -620,6 +685,11 @@ class Proxy {
     if (!nova && Date.now() - this.ultimaChecagemDaEscolhida < INTERVALO_DE_VOLTA_MS) return false;
     this.escolhidaVista = cfg.fixada;
     this.ultimaChecagemDaEscolhida = Date.now();
+    // Conta de outra organização não continuaria esta sessão: ela fica onde está e só as novas vão para a escolhida.
+    if (this.excluindoOutraOrg().includes(cfg.fixada)) {
+      if (nova) contas.log(`stream: ${cfg.fixada} é de outra organização; a sessão ${this.sessionId} fica em ${this.conta}`);
+      return false;
+    }
     const escolha = await contas.escolher();
     // Com a escolhida quase sem folga, a preventiva a tiraria de novo no turno seguinte: ela só leva a sessão com
     // a mesma folga que a preventiva exige para ficar.
@@ -637,6 +707,8 @@ class Proxy {
     if (!cfg.preferida || cfg.preferida === this.conta || this.contaInicial || this.tarefas.size) return;
     if (Date.now() - this.ultimaChecagemDeVolta < INTERVALO_DE_VOLTA_MS) return;
     this.ultimaChecagemDeVolta = Date.now();
+    // A preferida de outra organização não continuaria esta sessão; as novas abrem nela.
+    if (this.excluindoOutraOrg().includes(cfg.preferida)) return;
     const preferida = contas.preferidaDeVolta(await contas.avaliarContas(), this.conta, cfg);
     if (!preferida || this.trocando || this.avaliando || this.emTurno || this.tarefas.size || this.encerrando) return;
     await this.trocar({ para: preferida.id, motivo: 'preferida', forcada: false, continuar: false });
@@ -644,7 +716,7 @@ class Proxy {
 
   async trocaDeTeste() {
     if (this.trocando || this.avaliando) return;
-    const escolha = await contas.escolher({ excluir: [this.conta] });
+    const escolha = await contas.escolher({ excluir: this.excluindoOutraOrg([this.conta]) });
     const para = escolha.escolhida || (process.env.CLAUDE_AUTO_TESTE_MESMA_CONTA ? this.conta : null);
     if (!para) {
       contas.log('stream: troca de teste sem outra conta disponível');

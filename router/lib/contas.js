@@ -366,7 +366,7 @@ function loginEsperadoDaConta(id, cfg = carregarConfig()) {
   const atual = identidade(id, cfg);
   if (!atual.chave) return null;
   if (outrasDaFila(id, cfg).some((outra) => chavesDaConta(outra, cfg).includes(atual.chave))) return null;
-  return { chave: atual.chave, rotulo: rotuloDoLoginDaPasta(atual), conta: null };
+  return { chave: atual.chave, rotulo: rotuloDoLoginDaPasta(atual), conta: { emailAddress: atual.email, organizationName: atual.organizacao } };
 }
 
 // Uma notificação por conta a cada 24 h: cada sessão aberta passa por aqui, e o conserto é um login só.
@@ -821,7 +821,8 @@ async function lerUso(id, { maxIdadeMs, credencial: dada = null, chaveDoCache = 
     escreverJson(ARQ_USO, cache);
   } catch {}
   // Só a leitura da própria pasta fala da conta que a marca tirou da fila; a do login dos agentes é de outra credencial.
-  if (atual.ok && !dada && chaveDoCache === id) {
+  // Nem a leitura pela pasta própria quando o ~/.claude está com outro login: a principal segue com o slot errado.
+  if (atual.ok && !dada && !deFora && chaveDoCache === id) {
     try {
       revisarMarca(id, atual);
     } catch {}

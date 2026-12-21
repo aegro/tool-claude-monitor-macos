@@ -145,8 +145,13 @@ struct AddAccountSheet: View {
                 .font(Type.body)
             }
             if flow.wrongOrganization, let target = targetLine {
-                Text("Nada foi guardado. Esta conta é \(target). Autorize de novo e escolha essa organização na página de autorização; a janela anônima faz a página perguntar.")
+                Text((flow.inDefaultFolder
+                      ? "Este login ficou no ~/.claude, que é o do terminal e dos agentes, e esta conta fica fora da troca até ser autorizada com o login dela. "
+                      : "Nada foi guardado. ")
+                     + "Esta conta é \(target). Autorize de novo e escolha essa organização na página de autorização; a janela anônima faz a página perguntar.")
                     .font(Type.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("A conta mudou para esta organização") { flow.acceptOrganizationChange() }
+                    .buttonStyle(.link).font(Type.caption)
             }
             if let other = flow.duplicateOf {
                 Text("É a mesma conta e organização da \(other), então trocar entre as duas não muda nada. Autorize de novo e escolha a outra organização.")

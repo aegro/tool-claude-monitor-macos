@@ -1158,7 +1158,9 @@ async function identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora =
   if (loginVencido(texto)) return undefined;
   const conferido = await conferirLogin(texto);
   if (conferido.valido !== true) {
-    estado.contaRealDoSlot = { impressao, em: agora };
+    // Uma conferência sem resposta não desfaz o que a anterior provou do mesmo login.
+    const deFora = visto && visto.impressao === impressao && visto.foraDaFila;
+    estado.contaRealDoSlot = deFora ? { impressao, em: agora, foraDaFila: true } : { impressao, em: agora };
     return undefined;
   }
   const mostrada = contaMostradaNoSlot(cfg);

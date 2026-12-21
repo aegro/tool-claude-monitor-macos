@@ -67,6 +67,10 @@ final class AddAccountFlow: ObservableObject, Identifiable {
     private var attempt = 0
     /// The last sign-in was the agents' one: trying again goes back to that step.
     private var lastWasAgents = false
+    /// The account lives in ~/.claude: a refused sign-in stays there (it is the terminal's and the agents' login).
+    private(set) var inDefaultFolder = false
+    /// The next sign-in takes another organization than the account had (`--new-org`): the person said it changed.
+    private var acceptNewOrganization = false
     var onFinish: (() -> Void)?
     /// Replaces the browser, for tests: receives the address and whether a private window was asked for.
     var openHandler: ((URL, Bool) -> Void)?
@@ -88,6 +92,7 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         name = account.label
         monogram = account.monogram
         step = agents ? .agents : .authorize
+        inDefaultFolder = account.usesDefaultDirectory
         if let config = AccountRouter.loadConfig() {
             expected = AccountRouter.expectedLogin(for: account, config: config)
         }
@@ -190,6 +195,13 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         step = !existing || agentsRunning > 0 || AccountRouter.loadConfig()?.hasExtraAccounts == true ? .agents : .place
     }
 
+    /// The account really moved to the organization it just signed in to: sign in again, accepting it this time.
+    func acceptOrganizationChange() {
+        acceptNewOrganization = true
+        expected = nil
+        retryLogin()
+    }
+
     func retryLogin() {
         duplicateOf = nil
         wrongOrganization = false
@@ -259,7 +271,7 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         urlFile = file
         let process = Process()
         process.executableURL = command
-        process.arguments = agents ? ["login", id, "--agents"] : ["login", id]
+        process.arguments = (agents ? ["login", id, "--agents"] : ["login", id]) + (acceptNewOrganization ? ["--new-org"] : [])
         var env = ProcessInfo.processInfo.environment
         if let opener = Self.browserCapture() {
             env["BROWSER"] = opener.path

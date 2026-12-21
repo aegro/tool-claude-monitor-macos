@@ -734,6 +734,57 @@ async function terminalContinueRetomaNaContaDaOrganizacaoDaSessao() {
   assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['segunda']);
 }
 
+// Sem conta da organização da sessão, ela abre em outra e a pessoa aceita continuar numa cópia, que nasce com outro
+// id e na organização do login: a partir daí vale a organização da cópia, não a da sessão de onde ela saiu.
+async function copiaDaRetomadaSegueAOrganizacaoDaCopia() {
+  const amb = ambiente({
+    contas: ['principal', 'segunda', 'terceira'],
+    limitadas: 'principal',
+    uso: { principal: leitura(10), segunda: leitura(5), terceira: leitura(30) },
+    esgotadas: { segunda: esgotadaPorUmaHora() },
+  });
+  duasOrganizacoes(amb);
+  logarEmail(amb, 'terceira', 'c@aegro.com.br', 'uc', 'org-empresa');
+  const sessao = crypto.randomUUID();
+  const copia = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  gravarDonoDaSessao(amb, copia, 'org-empresa');
+  amb.env.FAKE_COPIA_DE = sessao;
+  amb.env.FAKE_SESSAO_DA_COPIA = copia;
+  const s = iniciar(amb, [`--resume=${sessao}`]);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+
+  assert.strictEqual(resultado.result, 'ok de terceira', 'a cópia é da organização da principal: o limite troca para a terceira');
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['principal', 'terceira']);
+}
+
+// `--fork-session` abre uma cópia, que é sessão nova: a organização da sessão de onde ela sai não restringe a abertura,
+// como no terminal.
+async function forkSessionAbreSemARestricaoDaSessaoDeOrigem() {
+  const amb = ambiente({ uso: { principal: leitura(10), segunda: leitura(60) }, config: { preferida: 'principal' } });
+  duasOrganizacoes(amb);
+  const sessao = crypto.randomUUID();
+  gravarDonoDaSessao(amb, sessao, 'org-pessoal');
+  const s = iniciar(amb, [`--resume=${sessao}`, '--fork-session']);
+  s.enviar(pedido('init-1', { subtype: 'initialize' }));
+  await s.esperar((m) => m.type === 'control_response');
+  s.enviar(usuario('oi'));
+  const resultado = await s.esperar((m) => m.type === 'result');
+  s.filho.stdin.end();
+  await s.saida;
+  assert.strictEqual(resultado.result, 'ok de principal');
+
+  const filho = spawn(path.join(RAIZ, 'bin', 'claude-auto'), ['-p', '--resume', sessao, '--fork-session'], { env: amb.env, cwd: amb.dir, stdio: ['pipe', 'ignore', 'inherit'] });
+  filho.stdin.end();
+  await new Promise((resolve) => filho.on('exit', resolve));
+  assert.deepStrictEqual(lerLog(amb).filter((e) => e.evento === 'inicio').map((e) => e.conta), ['principal', 'principal'], 'stream-json e terminal decidem igual');
+}
+
 async function trocaDoTerminalFicaNaOrganizacaoDaSessao() {
   const amb = ambiente({ contas: ['principal', 'segunda', 'terceira'], uso: { principal: leitura(10), segunda: leitura(5), terceira: leitura(60) } });
   duasOrganizacoes(amb);
@@ -960,7 +1011,7 @@ function arquivoDaThreadEPrivadoENaoSaiDaPasta() {
 }
 
 (async () => {
-  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, voltaParaAPreferidaNaoLevaSessaoDeOutraOrganizacao, retomadaAbreNaContaDaOrganizacaoDaSessao, retomadaSemContaDaOrganizacaoAbrePelaEscolhaDeSempre, limiteSemContaDaMesmaOrganizacaoRepassaOErro, terminalRetomaNaContaDaOrganizacaoDaSessao, retomadaSemDonoNoTranscriptTrocaComoAntes, terminalContinueRetomaNaContaDaOrganizacaoDaSessao, trocaDoTerminalFicaNaOrganizacaoDaSessao, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria, threadDoT3GravaAContaNaAberturaEEmCadaTroca, semThreadDoT3NadaEGravado, arquivosVelhosDeThreadsSaemNaAbertura, threadDoT3SegueAContaQueEntrouNoClaude, routerAntigoQueSaiNaoEncerraOArquivoDoNovo, routerVivoRetomaOArquivoQueOutroGravou, routerQueEstaSaindoNaoTomaOArquivoDeOutro, gravacaoQueFalhaETentadaDeNovo, claudeAutoAbertoDeDentroDaThreadNaoGrava, identidadeDaPrincipalNaPastaPropriaSaiDaPasta, loginNovoNaMesmaContaRegravaOEmail, configQuebradaNoMeioDaSessaoNaoDerrubaORouter, arquivoDaThreadEPrivadoENaoSaiDaPasta];
+  const cenarios = [trocaForcadaNoMeioDoTurno, trocaPreventivaNoFimDoTurno, voltaParaAPreferidaEntreTurnos, naoVoltaAbaixoDoLimiteDeVoltaNemAntesDeUmMinuto, naoVoltaComTarefaEmSegundoPlano, sessaoAbertaVaiParaAContaEscolhidaNoFimDoTurno, contaEscolhidaQuaseSemFolgaNaoLevaASessao, pedidoDoHostDuranteATrocaChegaUmaVez, respostaAtrasadaDoProcessoAntigoChegaAoHost, soErroDaContaDisparaTroca, semOutraContaRepassaOErro, voltaParaAPreferidaNaoLevaSessaoDeOutraOrganizacao, retomadaAbreNaContaDaOrganizacaoDaSessao, retomadaSemContaDaOrganizacaoAbrePelaEscolhaDeSempre, limiteSemContaDaMesmaOrganizacaoRepassaOErro, terminalRetomaNaContaDaOrganizacaoDaSessao, retomadaSemDonoNoTranscriptTrocaComoAntes, terminalContinueRetomaNaContaDaOrganizacaoDaSessao, copiaDaRetomadaSegueAOrganizacaoDaCopia, forkSessionAbreSemARestricaoDaSessaoDeOrigem, trocaDoTerminalFicaNaOrganizacaoDaSessao, threadDoT3RetomaASessaoAnterior, sessaoSemContextoDoT3NaoRetomaAAnterior, limiteNaContaQueEntrouNoClaudeMarcaEssaConta, contaQueSaiuDoClaudeVoltaParaAPastaPropria, pastaPropriaComLoginDeOutraContaNaoRecebeASessaoDeVolta, donaEsgotadaOuSemFolgaNaoLevaASessaoDeVolta, escolhaAMaoVemAntesDaVoltaParaAPastaPropria, loginRecusadoNaPastaPropriaVoltaParaOClaudeSemMarcarAConta, semLoginProprioASessaoVoltaAContarComoDaSuaSemReabrir, loginFeitoDepoisLevaASessaoParaAPastaPropria, threadDoT3GravaAContaNaAberturaEEmCadaTroca, semThreadDoT3NadaEGravado, arquivosVelhosDeThreadsSaemNaAbertura, threadDoT3SegueAContaQueEntrouNoClaude, routerAntigoQueSaiNaoEncerraOArquivoDoNovo, routerVivoRetomaOArquivoQueOutroGravou, routerQueEstaSaindoNaoTomaOArquivoDeOutro, gravacaoQueFalhaETentadaDeNovo, claudeAutoAbertoDeDentroDaThreadNaoGrava, identidadeDaPrincipalNaPastaPropriaSaiDaPasta, loginNovoNaMesmaContaRegravaOEmail, configQuebradaNoMeioDaSessaoNaoDerrubaORouter, arquivoDaThreadEPrivadoENaoSaiDaPasta];
   let falhas = 0;
   for (const cenario of cenarios) {
     try {

@@ -96,10 +96,14 @@ class Proxy {
     this.encerrando = false;
     this.naPastaPropria = false;
     this.contaDaAbertura = null;
-    // A organização dona da sessão (do transcript, relido no máximo a cada PRAZO_DA_ORG_MS enquanto não aparece) e a
-    // do login com que uma sessão nova abriu. Numa retomada sem dono no transcript, a organização fica desconhecida.
-    this.retomada = ['--resume', '-r', '--continue', '-c'].some((f) => temFlag(args, f));
+    // A organização dona da sessão (do transcript do id atual, relido no máximo a cada PRAZO_DA_ORG_MS enquanto não
+    // aparece) e a do login com que uma sessão nova abriu. Numa retomada sem dono no transcript, a organização fica
+    // desconhecida. Uma cópia (`--fork-session`) é sessão nova: o id que ela retoma é o da sessão de origem.
+    this.copia = temFlag(args, '--fork-session');
+    this.idDaOrigem = this.copia ? valorDaFlag(args, '--resume') || valorDaFlag(args, '-r') : null;
+    this.retomada = !this.copia && ['--resume', '-r', '--continue', '-c'].some((f) => temFlag(args, f));
     this.orgDaSessao = null;
+    this.orgLidaDe = undefined;
     this.orgLidaEm = 0;
     this.orgDaAbertura = undefined;
     this.threadT3 = publicadorDaThreadAtual();
@@ -157,13 +161,26 @@ class Proxy {
   }
 
   // A organização dona desta sessão: a do transcript, guardada assim que ele aparece; antes dele (sessão nova), a do
-  // login com que ela abriu.
+  // login com que ela abriu. O id muda no meio da sessão quando o Claude Code a continua numa cópia: a organização
+  // lida vale só para o id de onde saiu.
   orgDona() {
-    if (!this.orgDaSessao && Date.now() - this.orgLidaEm >= PRAZO_DA_ORG_MS) {
+    const id = this.idDaSessaoDona();
+    if (id !== this.orgLidaDe) {
+      this.orgLidaDe = id;
+      this.orgDaSessao = null;
+      this.orgLidaEm = 0;
+    }
+    if (id && !this.orgDaSessao && Date.now() - this.orgLidaEm >= PRAZO_DA_ORG_MS) {
       this.orgLidaEm = Date.now();
-      this.orgDaSessao = contas.orgDonaDaSessao(this.sessionId || this.sessaoContinuada());
+      this.orgDaSessao = contas.orgDonaDaSessao(id);
     }
     return this.orgDaSessao || this.orgDaAbertura || null;
+  }
+
+  // O id cujo transcript diz a organização: numa cópia, nunca o da sessão de origem.
+  idDaSessaoDona() {
+    if (this.copia) return this.sessionId && this.sessionId !== this.idDaOrigem ? this.sessionId : null;
+    return this.sessionId || this.sessaoContinuada();
   }
 
   // `--continue` sem id: a sessão mais recente da pasta de trabalho, que é a que o Claude Code vai retomar.

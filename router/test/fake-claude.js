@@ -11,7 +11,10 @@ const valor = (nome) => {
   const a = args.find((x) => x.startsWith(`${nome}=`));
   return a ? a.slice(nome.length + 1) : null;
 };
-const sessao = valor('--session-id') || valor('--resume') || crypto.randomUUID();
+// Uma cópia (`--fork-session`, ou a que a pessoa aceita quando a conta não continua a sessão FAKE_COPIA_DE) nasce
+// com id próprio: FAKE_SESSAO_DA_COPIA, ou um novo.
+const copia = args.includes('--fork-session') || (Boolean(process.env.FAKE_COPIA_DE) && valor('--resume') === process.env.FAKE_COPIA_DE);
+const sessao = valor('--session-id') || (copia ? process.env.FAKE_SESSAO_DA_COPIA : valor('--resume')) || crypto.randomUUID();
 
 function registrar(evento) {
   fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ pid: process.pid, conta, ...evento }) + '\n');

@@ -884,6 +884,7 @@ enum AccountRouter {
         case "equilibrio": text = "pouca folga até renovar"
         case "manual": text = "troca manual"
         case "teste": text = "teste"
+        case "login": text = "login de ~/.claude era de outra conta"
         default: text = base
         }
         return agents ? "\(text), agentes" : text

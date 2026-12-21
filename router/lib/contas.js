@@ -1000,6 +1000,120 @@ async function escolher({ excluir = [], maxIdadeMs } = {}) {
   return { escolhida: escolhida ? escolhida.id : null, folga: escolhida ? escolhida.folga : null, candidatos };
 }
 
+// Uma sessão do Claude Code fica presa à organização em que nasceu: a primeira linha do transcript é
+// `{"type":"session-owner","organizationUuid":...}`, e o Claude Code recusa continuá-la com o login de outra ("This
+// session can't continue on your current sign-in"). Em 21/12/2026, a volta para a preferida levou três sessões da
+// Ultra (organização pessoal) para a Aegro, e nenhuma continuou. Por isso a escolha da conta de uma sessão que já
+// existe deixa de fora as contas de outra organização.
+const BYTES_DO_DONO = 64 * 1024;
+
+function orgDaChave(chave) {
+  return chave && chave.includes(':') ? chave.slice(chave.indexOf(':') + 1) || null : null;
+}
+
+// A organização da conta: a do login dela (o da pasta, ou o guardado pela troca dos agentes, como em `identidade`).
+function orgDaConta(id, cfg = carregarConfig()) {
+  return orgDaChave(identidade(id, cfg).chave);
+}
+
+// A organização do login de uma pasta; sem pasta, a do ~/.claude.
+function orgDaPasta(dir) {
+  return orgDaChave(loginDaPasta(dir || DIR_PRINCIPAL).chave);
+}
+
+// As pastas de transcripts: a do ~/.claude e as das contas que não a apontam para lá (sem repetir a mesma pasta real).
+function pastasDeProjetos(cfg) {
+  const pastas = new Map();
+  for (const dir of [DIR_PRINCIPAL, ...Object.keys(cfg.contas).map((id) => dirDaConta(id, cfg))]) {
+    const projetos = path.join(dir, 'projects');
+    let real;
+    try {
+      real = fs.realpathSync(projetos);
+    } catch {
+      continue;
+    }
+    if (!pastas.has(real)) pastas.set(real, projetos);
+  }
+  return [...pastas.values()];
+}
+
+// O transcript da sessão, ou null quando ele ainda não existe (sessão nova) ou o id não é de sessão.
+function transcriptDaSessao(sessionId, cfg = carregarConfig()) {
+  if (!sessionId || !/^[A-Za-z0-9-]+$/.test(sessionId)) return null;
+  for (const projetos of pastasDeProjetos(cfg)) {
+    let subpastas;
+    try {
+      subpastas = fs.readdirSync(projetos);
+    } catch {
+      continue;
+    }
+    for (const subpasta of subpastas) {
+      const arquivo = path.join(projetos, subpasta, `${sessionId}.jsonl`);
+      if (fs.existsSync(arquivo)) return arquivo;
+    }
+  }
+  return null;
+}
+
+// A organização dona da sessão, lida do transcript; null sem transcript ou sem a linha (sessão de antes dela).
+function orgDonaDaSessao(sessionId, cfg = carregarConfig()) {
+  const arquivo = transcriptDaSessao(sessionId, cfg);
+  if (!arquivo) return null;
+  let fd;
+  try {
+    fd = fs.openSync(arquivo, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const buf = Buffer.alloc(BYTES_DO_DONO);
+    const lidos = fs.readSync(fd, buf, 0, BYTES_DO_DONO, 0);
+    for (const linha of buf.toString('utf8', 0, lidos).split('\n')) {
+      if (!linha.includes('"session-owner"')) continue;
+      try {
+        const dado = JSON.parse(linha);
+        if (dado.type === 'session-owner' && dado.organizationUuid) return dado.organizationUuid;
+      } catch {}
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return null;
+}
+
+// A sessão que `--continue` retoma: a do transcript mais recente da pasta de trabalho (o Claude Code guarda os
+// transcripts de cada pasta em projects/<caminho com tudo que não é letra ou número trocado por "-">).
+function sessaoMaisRecenteDaPasta(cwd, cfg = carregarConfig()) {
+  const nome = path.resolve(cwd).replace(/[^A-Za-z0-9]/g, '-');
+  let melhor = null;
+  for (const projetos of pastasDeProjetos(cfg)) {
+    let arquivos;
+    try {
+      arquivos = fs.readdirSync(path.join(projetos, nome)).filter((a) => a.endsWith('.jsonl'));
+    } catch {
+      continue;
+    }
+    for (const arquivo of arquivos) {
+      try {
+        const quando = fs.statSync(path.join(projetos, nome, arquivo)).mtimeMs;
+        if (!melhor || quando > melhor.quando) melhor = { sessao: arquivo.slice(0, -'.jsonl'.length), quando };
+      } catch {}
+    }
+  }
+  return melhor ? melhor.sessao : null;
+}
+
+// As contas que não podem continuar uma sessão da organização `org`: as que têm login conhecido em outra. Todas as
+// da config, não só as da fila: uma conta fixada pelo host (CLAUDE_AUTO_CONTA) pode estar fora dela. Conta sem login
+// conhecido não sai: a escolha já a trata como sem login.
+function contasDeOutraOrg(org, cfg = carregarConfig()) {
+  if (!org) return [];
+  return Object.keys(cfg.contas).filter((id) => {
+    const daConta = orgDaConta(id, cfg);
+    return daConta && daConta !== org;
+  });
+}
+
 function notificar(titulo, texto) {
   if (!carregarConfig().notificar) return;
   try {
@@ -1305,6 +1419,13 @@ module.exports = {
   decidir,
   preferidaDeVolta,
   escolher,
+  orgDaChave,
+  orgDaConta,
+  orgDaPasta,
+  orgDonaDaSessao,
+  transcriptDaSessao,
+  sessaoMaisRecenteDaPasta,
+  contasDeOutraOrg,
   marcarEsgotada,
   lerEsgotadas,
   liberar,

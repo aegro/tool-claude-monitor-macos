@@ -59,11 +59,33 @@ function contaFixada() {
   return null;
 }
 
-async function contaParaAbrir() {
-  const fixada = contaFixada();
-  if (fixada && !contas.lerEsgotadas()[fixada]) return { conta: fixada, folga: null, fixada: true };
+// Retomando uma sessão (`--resume <id>`, ou `--continue`, que retoma a mais recente da pasta), só as contas da
+// organização dona dela podem continuá-la: as outras saem da escolha. Sem nenhuma dessas que sirva, vale a escolha
+// de sempre, e o Claude Code mostra a recusa com a cópia.
+function contasDeOutraOrgParaRetomar(args) {
+  if (temFlag(args, '--fork-session')) return [];
+  const continua = temFlag(args, '--continue') || temFlag(args, '-c');
+  const sessao = valorDaFlag(args, '--resume') || valorDaFlag(args, '-r') || (continua ? contas.sessaoMaisRecenteDaPasta(process.cwd()) : null);
+  if (!sessao) return [];
   try {
-    const escolha = await contas.escolher();
+    return contas.contasDeOutraOrg(contas.orgDonaDaSessao(sessao));
+  } catch (e) {
+    contas.log(`direto: ler a organização da sessão ${sessao} falhou: ${e.message}`);
+    return [];
+  }
+}
+
+async function contaParaAbrir(args = []) {
+  const deOutraOrg = contasDeOutraOrgParaRetomar(args);
+  const fixada = contaFixada();
+  if (fixada && !contas.lerEsgotadas()[fixada] && !deOutraOrg.includes(fixada)) return { conta: fixada, folga: null, fixada: true };
+  try {
+    let escolha = await contas.escolher({ excluir: deOutraOrg });
+    if (!escolha.escolhida && deOutraOrg.length) {
+      contas.log('direto: nenhuma conta da organização da sessão disponível; abrindo pela escolha de sempre');
+      if (fixada && !contas.lerEsgotadas()[fixada]) return { conta: fixada, folga: null, fixada: true };
+      escolha = await contas.escolher();
+    }
     return { conta: escolha.escolhida || contas.principal(), folga: escolha.folga };
   } catch (e) {
     contas.log(`direto: falha ao escolher conta (${e.message}); usando principal`);
@@ -73,7 +95,7 @@ async function contaParaAbrir() {
 
 async function rodarDireto(args) {
   const semConta = SUBCOMANDOS_SEM_CONTA.has(args[0]) || args.some((a) => ['--version', '-v', '--help', '-h'].includes(a));
-  const { conta, folga, fixada } = semConta ? { conta: contaFixada() || contas.principal() } : await contaParaAbrir();
+  const { conta, folga, fixada } = semConta ? { conta: contaFixada() || contas.principal() } : await contaParaAbrir(args);
   if (!semConta) {
     try {
       contas.prepararConta(conta);

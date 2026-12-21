@@ -399,7 +399,11 @@ async function main() {
       const de = opcao(args, '--de');
       const motivo = opcao(args, '--motivo', 'limite');
       contas.marcarEsgotada(de, null, motivo);
-      const r = await contas.escolher({ excluir: [de] });
+      // A sessão só continua numa conta da organização em que ela nasceu: a do transcript, ou, se ele ainda não existe,
+      // a da conta de onde ela sai. Transcript sem o dono (sessão de antes dele) não restringe nada.
+      const sessao = opcao(args, '--sessao');
+      const org = contas.orgDonaDaSessao(sessao) || (contas.transcriptDaSessao(sessao) ? null : contas.orgDaConta(de));
+      const r = await contas.escolher({ excluir: [de, ...contas.contasDeOutraOrg(org)] });
       if (!r.escolhida) {
         console.log('{}');
         break;

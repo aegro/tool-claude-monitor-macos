@@ -350,7 +350,7 @@ const testes = {
     // guardada da principal (feita com o token da outra) sai, e a troca aparece na lista.
     cenarioDoSnapshotVencido({ renovacao: 'renova' });
     const estado = { contaDoSlotAvisada: 'segunda|principal' };
-    assert.strictEqual(agentes.seguirContaDoSlot('segunda', estado, contas.carregarConfig(), true), true);
+    assert.strictEqual(await agentes.seguirContaDoSlot('segunda', estado, contas.carregarConfig(), true), true);
     assert.strictEqual(contas.carregarConfig().principal, 'segunda');
     const uso = JSON.parse(fs.readFileSync(path.join(contas.DIR_ESTADO, 'uso.json'), 'utf8'));
     assert.ok(!('principal' in uso));
@@ -359,10 +359,10 @@ const testes = {
     const ultima = contas.lerTrocas(1)[0];
     assert.deepStrictEqual([ultima.de, ultima.para, ultima.motivo], ['principal', 'segunda', 'agents login']);
     // Já é a principal, conta fora da fila, conta desconhecida ou slot fora do ~/.claude: nada muda.
-    assert.strictEqual(agentes.seguirContaDoSlot('segunda', {}, contas.carregarConfig(), true), false);
-    assert.strictEqual(agentes.seguirContaDoSlot('fora-da-fila', {}, contas.carregarConfig(), true), false);
-    assert.strictEqual(agentes.seguirContaDoSlot(undefined, {}, contas.carregarConfig(), true), false);
-    assert.strictEqual(agentes.seguirContaDoSlot('principal', {}, contas.carregarConfig(), false), false);
+    assert.strictEqual(await agentes.seguirContaDoSlot('segunda', {}, contas.carregarConfig(), true), false);
+    assert.strictEqual(await agentes.seguirContaDoSlot('fora-da-fila', {}, contas.carregarConfig(), true), false);
+    assert.strictEqual(await agentes.seguirContaDoSlot(undefined, {}, contas.carregarConfig(), true), false);
+    assert.strictEqual(await agentes.seguirContaDoSlot('principal', {}, contas.carregarConfig(), false), false);
     assert.strictEqual(contas.carregarConfig().principal, 'segunda');
   },
   async loginDoSlotRecusadoVencidoOuVivo() {

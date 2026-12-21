@@ -1129,7 +1129,7 @@ const NOVA_CONFERENCIA_DA_CONTA_MS = 5 * 60 * 1000;
 
 async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Date.now()) {
   const conta = await identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora);
-  seguirContaDoSlot(conta, estado, cfg);
+  await seguirContaDoSlot(conta, estado, cfg);
   return conta;
 }
 
@@ -1137,7 +1137,7 @@ async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Da
 // CLAUDE_AUTO_SLOT_DIR the principal is not the slot's), only for an account of the queue, and only once the API
 // profile said whose the token is. The usage the router kept for the old principal was read with this token and is
 // dropped; the old principal keeps its sessions in its own folder when it has a login there, else it is told to log in.
-function seguirContaDoSlot(conta, estado, cfg, slotPadrao = SLOT_PADRAO) {
+async function seguirContaDoSlot(conta, estado, cfg, slotPadrao = SLOT_PADRAO) {
   const atual = contas.carregarConfig();
   const mostrada = slotPadrao ? atual.principal : null;
   if (!slotPadrao || !conta || conta === mostrada) return false;
@@ -1147,7 +1147,7 @@ function seguirContaDoSlot(conta, estado, cfg, slotPadrao = SLOT_PADRAO) {
   contas.registrarTroca({ de: mostrada, para: conta, motivo: 'agents login' });
   contas.log(`agentes: o login de ~/.claude é de ${conta}; a principal passa de ${mostrada} para ${conta}`);
   delete estado.contaDoSlotAvisada;
-  avisarSemLoginNoTerminal(mostrada, estado).catch(() => {});
+  await avisarSemLoginNoTerminal(mostrada, estado).catch(() => {});
   return true;
 }
 
@@ -1167,7 +1167,10 @@ async function identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora =
   estado.contaRealDoSlot = { impressao, conta, em: agora };
   const par = `${conta}|${mostrada}`;
   if (conta !== mostrada) {
-    if (estado.contaDoSlotAvisada !== par) {
+    // Another queue account in the default slot becomes the principal right after (seguirContaDoSlot), and that
+    // switch is the notification: "belongs to X, not Y" would already be wrong when read.
+    const segue = SLOT_PADRAO && conta && [...cfg.rota, ...cfg.reserva].includes(conta);
+    if (estado.contaDoSlotAvisada !== par && !segue) {
       const nome = conta ? contas.nomeDaConta(conta) : 'an account outside the queue';
       const deQuem = mostrada ? `, not ${contas.nomeDaConta(mostrada)}` : '';
       contas.log(`agentes: o login do slot é de ${conta || 'uma conta fora da fila'}, mas o Monitor mostra ${mostrada} com os agentes`);
@@ -1184,7 +1187,7 @@ async function identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora =
 }
 
 async function vigiar() {
-  const cfg = contas.carregarConfig();
+  let cfg = contas.carregarConfig();
   if (cfg.ativo === false) return { acao: 'desligado' };
   return comTrava(async () => {
     const lista = await listarAgentes();
@@ -1206,6 +1209,8 @@ async function vigiar() {
       delete estado.slotSemLogin;
     }
     await conferirContaDoSlot(textoDoSlot, estado, cfg, voltouDoVazio);
+    // The check may have moved the principal to the account really in the slot: the rest of the pass plans with it.
+    cfg = contas.carregarConfig();
     const paradas = lista.map((agente) => paradoPelaConta(agente, estado)).filter(Boolean);
     const { novas, precisaTrocar, motivo } = planejar(paradas, estado);
 

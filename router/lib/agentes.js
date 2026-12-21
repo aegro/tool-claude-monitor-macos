@@ -1120,9 +1120,38 @@ function registrarSlotSemLogin(estado, cfg, agora = Date.now()) {
 
 // A /login in ~/.claude can land on another account than the one the Monitor shows running the agents (the browser
 // picks the organization). The vigia reads the slot login's real account whenever that login changes and says so.
+// When that account is another one of the queue, the principal follows the token, as an agents' switch does: the
+// principal is whoever ~/.claude is logged in as, and its numbers are read with that token. Before this, only a
+// notification went out, and from 17/12 to 21/12/2026 the ~/.claude login was the Ultra's while the principal was
+// still the Aegro: the usage probe of the "Aegro" read the Ultra's numbers (13%, no 5h window, Ultra badge), and the
+// panel swung between those and the Aegro's live numbers (41% in 5h, 9% weekly) as sessions came and went.
 const NOVA_CONFERENCIA_DA_CONTA_MS = 5 * 60 * 1000;
 
 async function conferirContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Date.now()) {
+  const conta = await identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora);
+  seguirContaDoSlot(conta, estado, cfg);
+  return conta;
+}
+
+// The principal moves to the queue account whose login really is in ~/.claude. Only with the default slot (with
+// CLAUDE_AUTO_SLOT_DIR the principal is not the slot's), only for an account of the queue, and only once the API
+// profile said whose the token is. The usage the router kept for the old principal was read with this token and is
+// dropped; the old principal keeps its sessions in its own folder when it has a login there, else it is told to log in.
+function seguirContaDoSlot(conta, estado, cfg, slotPadrao = SLOT_PADRAO) {
+  const atual = contas.carregarConfig();
+  const mostrada = slotPadrao ? atual.principal : null;
+  if (!slotPadrao || !conta || conta === mostrada) return false;
+  if (![...atual.rota, ...atual.reserva].includes(conta)) return false;
+  contas.definirPrincipal(conta);
+  contas.esquecerUso(mostrada);
+  contas.registrarTroca({ de: mostrada, para: conta, motivo: 'agents login' });
+  contas.log(`agentes: o login de ~/.claude é de ${conta}; a principal passa de ${mostrada} para ${conta}`);
+  delete estado.contaDoSlotAvisada;
+  avisarSemLoginNoTerminal(mostrada, estado).catch(() => {});
+  return true;
+}
+
+async function identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora = Date.now()) {
   const impressao = impressaoDoLogin(texto);
   const visto = estado.contaRealDoSlot;
   if (visto && visto.impressao === impressao && (visto.conta !== undefined || agora - visto.em < NOVA_CONFERENCIA_DA_CONTA_MS)) return visto.conta;
@@ -1310,6 +1339,7 @@ module.exports = {
   loginUtilizavel,
   provaAdiada,
   contaRealVistaNoSlot,
+  seguirContaDoSlot,
   provarLoginGuardado,
   loginVencido,
   conferirLogin,

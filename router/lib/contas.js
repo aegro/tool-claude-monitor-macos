@@ -764,6 +764,19 @@ async function lerUso(id, { maxIdadeMs, credencial = null, chaveDoCache = id } =
   return atual;
 }
 
+// Apaga a leitura guardada de uma conta. Serve quando se descobre que ela foi feita com o token de outra conta (um
+// /login no ~/.claude que caiu em outra conta da fila): os números são da outra, e a próxima leitura começa do zero.
+function esquecerUso(id) {
+  try {
+    atualizarJson(ARQ_USO, (cache) => {
+      if (!(id in cache)) return null;
+      const resto = { ...cache };
+      delete resto[id];
+      return resto;
+    });
+  } catch {}
+}
+
 // Folga da janela, em minutos, para dizer que a hora de renovação lida não é a que a marca anotou. O servidor arredonda
 // o `resetsAt` do aviso e o `resets_at` da leitura de jeitos diferentes; dentro disso, é a mesma janela.
 const MESMA_JANELA_MS = 5 * 60 * 1000;
@@ -961,6 +974,7 @@ function motivoLegivel(motivo) {
   if (base === 'manual') return 'foi trocada à mão';
   if (base === 'escolhida') return 'deu lugar à conta que você escolheu';
   if (base === 'teste') return 'saiu num teste de troca';
+  if (base === 'login') return 'deu lugar à conta que entrou no login de ~/.claude';
   return 'ficou sem folga';
 }
 
@@ -1211,6 +1225,7 @@ module.exports = {
   sondar,
   credencialDaPastaPropria,
   lerUso,
+  esquecerUso,
   folgaDe,
   folgaPorHora,
   porHoraDe,

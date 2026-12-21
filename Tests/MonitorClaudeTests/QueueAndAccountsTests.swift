@@ -462,6 +462,10 @@ struct QueueAndAccountsTests {
         #expect(AddAccountFlow.conflict(in: #"conflict: {"account":null}"#)?.identity == nil)
         // No conflict line: an exit 3 of the login itself.
         #expect(AddAccountFlow.conflict(in: "claude-accounts: login cancelled\n") == nil)
+        let expected = #"conflict: {"account":null,"accountUuid":"u","organizationUuid":"o-x","expected":{"emailAddress":"t@e","organizationName":"Aegro","organizationUuid":"o-a"}}"#
+        #expect(AddAccountFlow.expectedLogin(in: expected)?.organizationName == "Aegro")
+        #expect(AddAccountFlow.expectedLogin(in: expected)?.email == "t@e")
+        #expect(AddAccountFlow.expectedLogin(in: #"conflict: {"account":"b"}"#) == nil)
     }
 
     @MainActor @Test func nomePadraoGanhaOPlanoQuandoBateComOutraConta() {

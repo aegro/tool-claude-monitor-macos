@@ -365,6 +365,18 @@ const testes = {
     assert.strictEqual(await agentes.seguirContaDoSlot('principal', {}, contas.carregarConfig(), false), false);
     assert.strictEqual(contas.carregarConfig().principal, 'segunda');
   },
+  async loginDoSlotDeContaForaDaFilaFicaMarcado() {
+    // Um /login no ~/.claude que caiu numa organização de fora da fila: a marca `foraDaFila` é o que faz a leitura da
+    // principal deixar de usar este token (contas.lerUso).
+    cenarioDoSnapshotVencido({ renovacao: 'renova' });
+    const slotDeFora = JSON.stringify({ mcpOAuth: mcp, claudeAiOauth: { accessToken: 'token-fora', refreshToken: 'r11', expiresAt: daqui } });
+    fs.writeFileSync(process.env.FAKE_KEYCHAIN, JSON.stringify([{ conta: usuario, servico: agentes.SERVICO_SLOT, texto: slotDeFora }]));
+    await comPerfis(() => agentes.vigiar());
+    assert.strictEqual(estadoDosAgentes().contaRealDoSlot.foraDaFila, true);
+    fs.writeFileSync(process.env.FAKE_KEYCHAIN, JSON.stringify([{ conta: usuario, servico: agentes.SERVICO_SLOT, texto: slotDaPrincipal }]));
+    await comPerfis(() => agentes.vigiar());
+    assert.strictEqual(estadoDosAgentes().contaRealDoSlot.foraDaFila, undefined);
+  },
   async loginDoSlotRecusadoVencidoOuVivo() {
     const paradas = [{ motivo: 'auth', quando: Date.now() - 1000 }];
     cenario([{ conta: usuario, servico: agentes.SERVICO_SLOT, texto: slotDaPrincipalVencido }]);

@@ -518,10 +518,10 @@ enum AccountRouter {
 
     /// The login the router saved for `id` when it moved that account in or out of `~/.claude`; nil when there is
     /// none, or the router marked it as no longer working.
-    static func savedLogin(_ id: String, in dir: URL = savedLoginsDirectory) -> AccountIdentity? {
+    static func savedLogin(_ id: String, in dir: URL = savedLoginsDirectory, includingInvalid: Bool = false) -> AccountIdentity? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("\(id).json")),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              root["invalidoEm"] == nil
+              includingInvalid || root["invalidoEm"] == nil
         else { return nil }
         return ClaudeConfig.parseActiveAccount(data)
     }
@@ -583,8 +583,36 @@ enum AccountRouter {
     /// router saved for the account itself.
     struct CrossedLogin: Equatable {
         var found: AccountIdentity
-        var owner: String
+        /// The queue account the login belongs to; nil when it belongs to none (a third organization in ~/.claude).
+        var owner: String?
         var own: AccountIdentity?
+    }
+
+    /// How the panel names the owner of a login that belongs to no account of the queue.
+    static let outsideQueueOwner = "uma organização fora da fila"
+
+    /// The router's agents check read the ~/.claude token against the API profile and it belongs to no queue account
+    /// (`contaRealDoSlot.foraDaFila` in `.estado/agentes.json`): the principal's numbers are not read with it.
+    static func slotLoginOutsideQueue(stateDirectory: URL = home.appendingPathComponent(".estado")) -> Bool {
+        guard let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("agentes.json")),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let seen = root["contaRealDoSlot"] as? [String: Any]
+        else { return false }
+        return seen["foraDaFila"] as? Bool == true
+    }
+
+    /// Who an account should be when it is authorized again: the login the router saved for it (read from the token
+    /// when it left ~/.claude; still the account's even when marked as no longer working), else its current login,
+    /// unless that is another queue account's. Nil for an account with no known login.
+    static func expectedLogin(for account: Account, config: Config, in dir: URL = savedLoginsDirectory) -> AccountIdentity? {
+        if let saved = savedLogin(account.id, in: dir, includingInvalid: true) { return saved }
+        guard crossedLogin(for: account, config: config, in: dir) == nil,
+              let current = identity(for: account, config: config)
+        else { return nil }
+        // A folder holding another queue account's login teaches nothing about this one.
+        let others = config.accounts.filter { $0.id != account.id }
+        let otherKeys = Set(others.compactMap { savedLogin($0.id, in: dir)?.key } + others.compactMap { identity(for: $0, config: config)?.key })
+        return otherKeys.contains(current.key) ? nil : current
     }
 
     /// An account folder signed in to another account of the queue, the same yes or no as the router's
@@ -596,7 +624,15 @@ enum AccountRouter {
     /// names. The account in `~/.claude` is the router's to judge (`envDaSessao`); a folder or an account with no login
     /// on file proves nothing.
     static func crossedLogin(for account: Account, config: Config, in dir: URL = savedLoginsDirectory) -> CrossedLogin? {
-        guard !account.usesDefaultDirectory, let found = folderIdentity(account) else { return nil }
+        if account.usesDefaultDirectory {
+            // ~/.claude with a login of no queue account, as the router's check found by the token.
+            guard account.id == config.principal,
+                  slotLoginOutsideQueue(stateDirectory: dir.deletingLastPathComponent()),
+                  let found = ClaudeConfig.activeAccount()
+            else { return nil }
+            return CrossedLogin(found: found, owner: nil, own: savedLogin(account.id, in: dir))
+        }
+        guard let found = folderIdentity(account) else { return nil }
         let own = savedLogin(account.id, in: dir)
         let others = config.accounts.filter { $0.id != account.id }
         let owner = resolveCrossedLogin(

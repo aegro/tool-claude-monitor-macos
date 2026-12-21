@@ -92,17 +92,14 @@ struct AddAccountSheet: View {
     private var authorize: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Autorize no navegador").font(Type.strong)
-            Text("A página de login do Claude abre no navegador. Se ele já estiver logado em outra conta, use a janela anônima e entre com a conta certa.")
-                .font(Type.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button("Abrir no navegador") { Task { await flow.authorize(incognito: false) } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isWorking)
-                if let browser = AddAccountFlow.privateBrowser {
-                    Button("Janela anônima do \(browser.app.replacingOccurrences(of: "Google ", with: ""))") { Task { await flow.authorize(incognito: true) } }
-                        .disabled(isWorking)
-                }
+            if let target = targetLine {
+                expectedBox(target)
             }
+            Text(flow.existing && AddAccountFlow.privateBrowser != nil
+                 ? "A janela anônima faz a página perguntar a conta e a organização, em vez de entrar na que o navegador já usa."
+                 : "A página de login do Claude abre no navegador. Se ele já estiver logado em outra conta, use a janela anônima e entre com a conta certa.")
+                .font(Type.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            loginButtons { incognito in Task { await flow.authorize(incognito: incognito) } }
             working
             if flow.needsCode {
                 VStack(alignment: .leading, spacing: 5) {
@@ -124,17 +121,20 @@ struct AddAccountSheet: View {
                 }
                 .font(Type.caption)
             }
-            Text("Mesmo e-mail em duas organizações? Escolha a organização na tela de autorização.")
-                .font(Type.caption).foregroundStyle(.tertiary)
+            if targetLine == nil {
+                Text("Mesmo e-mail em duas organizações? Escolha a organização na tela de autorização.")
+                    .font(Type.caption).foregroundStyle(.tertiary)
+            }
         }
     }
 
     private var connected: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: flow.duplicateOf == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(flow.duplicateOf == nil ? Ink.ember : Ink.alarm)
-                Text(flow.duplicateOf == nil ? "Conectado" : "Esta organização já está na fila").font(Type.strong)
+                Image(systemName: flow.loginRefused ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(flow.loginRefused ? Ink.alarm : Ink.ember)
+                Text(flow.wrongOrganization ? "Login na organização errada"
+                     : flow.duplicateOf == nil ? "Conectado" : "Esta organização já está na fila").font(Type.strong)
             }
             if let who = flow.identity {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
@@ -143,6 +143,10 @@ struct AddAccountSheet: View {
                     GridRow { Text("Plano").foregroundStyle(.secondary); Text(who.planFallback?.capitalized ?? "—") }
                 }
                 .font(Type.body)
+            }
+            if flow.wrongOrganization, let target = targetLine {
+                Text("Nada foi guardado. Esta conta é \(target). Autorize de novo e escolha essa organização na página de autorização; a janela anônima faz a página perguntar.")
+                    .font(Type.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let other = flow.duplicateOf {
                 Text("É a mesma conta e organização da \(other), então trocar entre as duas não muda nada. Autorize de novo e escolha a outra organização.")
@@ -171,11 +175,19 @@ struct AddAccountSheet: View {
                  ? "Você tem \(flow.agentsRunning == 1 ? "1 agente" : "\(flow.agentsRunning) agentes") do claude agents. Para eles também passarem para esta conta, o Claude pede uma segunda autorização, da mesma conta."
                  : "Se você usa o claude agents, os agentes só passam para esta conta com uma segunda autorização, da mesma conta.")
                 .font(Type.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let target = targetLine {
+                expectedBox(target)
+            }
             HStack(spacing: 8) {
                 Button("Autorizar os agentes") { flow.authorizeAgents(incognito: flow.incognito) }
                     .buttonStyle(.borderedProminent)
                     .disabled(isWorking)
                 Button("Agora não") { flow.skipAgents() }
+                    .disabled(isWorking)
+            }
+            if AddAccountFlow.privateBrowser != nil {
+                Toggle("Abrir na janela anônima", isOn: $flow.incognito)
+                    .font(Type.caption)
                     .disabled(isWorking)
             }
             working
@@ -216,6 +228,38 @@ struct AddAccountSheet: View {
 
     // MARK: parts
 
+    /// "thomas@aegro.com.br, na organização Aegro": who the account being authorized again should be.
+    private var targetLine: String? {
+        guard let who = flow.expected else { return nil }
+        let org = who.organizationDisplay.map { $0 == "organização pessoal" ? "na organização pessoal" : "na organização \($0)" }
+        let line = [who.email, org].compactMap { $0 }.joined(separator: ", ")
+        return line.isEmpty ? nil : line
+    }
+
+    private func expectedBox(_ target: String) -> some View {
+        NoteBox(text: "Entre com \(target). O mesmo e-mail em outra organização é outra conta, e o Monitor recusa o login.",
+                tone: Ink.ember, icon: "person.crop.circle.badge.checkmark")
+    }
+
+    /// The two ways to open the sign-in, the private window first when the flow defaults to it.
+    @ViewBuilder
+    private func loginButtons(_ open: @escaping (Bool) -> Void) -> some View {
+        HStack(spacing: 8) {
+            if let browser = AddAccountFlow.privateBrowser {
+                let privateLabel = "Janela anônima do \(browser.app.replacingOccurrences(of: "Google ", with: ""))"
+                if flow.incognito {
+                    Button(privateLabel) { open(true) }.buttonStyle(.borderedProminent).disabled(isWorking)
+                    Button("Abrir no navegador") { open(false) }.disabled(isWorking)
+                } else {
+                    Button("Abrir no navegador") { open(false) }.buttonStyle(.borderedProminent).disabled(isWorking)
+                    Button(privateLabel) { open(true) }.disabled(isWorking)
+                }
+            } else {
+                Button("Abrir no navegador") { open(false) }.buttonStyle(.borderedProminent).disabled(isWorking)
+            }
+        }
+    }
+
     private var isWorking: Bool {
         if case .working = flow.phase { return true }
         return false
@@ -235,7 +279,7 @@ struct AddAccountSheet: View {
     private var primary: some View {
         switch flow.step {
         case .connected:
-            if flow.duplicateOf != nil {
+            if flow.loginRefused {
                 Button("Autorizar de novo") { flow.retryLogin() }.keyboardShortcut(.defaultAction)
             } else {
                 Button("Continuar") { flow.confirmConnected() }.keyboardShortcut(.defaultAction)

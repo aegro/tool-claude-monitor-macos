@@ -319,18 +319,24 @@ function outrasDaFila(id, cfg) {
 // Por que o login que acabou de entrar na pasta `dir` não serve para a conta `id`, ou null quando serve: ele é o de
 // outra conta da fila (trocar entre as duas não mudaria nada, e os números de uma apareceriam como da outra), ou,
 // na pasta própria da conta do ~/.claude, não é o login dela.
-function conflitoDoLogin(id, dir, cfg = carregarConfig()) {
+function conflitoDoLogin(id, dir, cfg = carregarConfig(), esperada = null) {
   const login = loginDaPasta(dir);
   if (!login.chave) return null;
   const onde = rotuloDoLoginDaPasta(login);
   const outra = outrasDaFila(id, cfg).find((outro) => chavesDaConta(outro, cfg).includes(login.chave));
-  if (outra) return { login, outra, texto: `this sign-in went to ${onde}, which is ${nomeDaConta(outra, cfg)} (${outra})` };
+  if (outra) return { login, outra, esperada, texto: `this sign-in went to ${onde}, which is ${nomeDaConta(outra, cfg)} (${outra})` };
   if (usaDirPadrao(id, cfg) && path.resolve(dir) === path.resolve(dirPropria(id, cfg))) {
-    const esperada = identidade(id, cfg);
-    if (esperada.chave && esperada.chave !== login.chave) {
-      const dela = rotuloDoLoginDaPasta(esperada);
-      return { login, outra: null, texto: `this sign-in went to ${onde}, but ${id} is ${dela} in ~/.claude` };
+    const daPrincipal = identidade(id, cfg);
+    if (daPrincipal.chave && daPrincipal.chave !== login.chave) {
+      const dela = rotuloDoLoginDaPasta(daPrincipal);
+      const conta = { emailAddress: daPrincipal.email, organizationName: daPrincipal.organizacao };
+      return { login, outra: null, esperada: { chave: daPrincipal.chave, rotulo: dela, conta }, texto: `this sign-in went to ${onde}, but ${id} is ${dela} in ~/.claude` };
     }
+  }
+  // A conta já tinha um login conhecido e este entrou em outra organização (fora da fila): o mesmo e-mail em duas
+  // organizações passa pelo login sem aviso, e a conta seguiria com o nome de uma e os números da outra.
+  if (esperada && esperada.chave !== login.chave) {
+    return { login, outra: null, esperada, texto: `this sign-in went to ${onde}, but ${id} is ${esperada.rotulo || esperada.chave}` };
   }
   return null;
 }
@@ -344,6 +350,23 @@ function loginProprioDeOutraConta(id, cfg = carregarConfig()) {
   const propria = loginDaPasta(dirPropria(id, cfg));
   const esperada = usaDirPadrao(id, cfg) ? identidade(id, cfg).chave : chaveDaConta(loginGuardadoDaConta(id));
   return propria.chave && esperada && propria.chave !== esperada ? propria : null;
+}
+
+// O login que a conta deve ter quando alguém a autoriza de novo, lido ANTES do login (que regrava a pasta): o que a
+// troca dos agentes guardou para ela, conferido pelo token quando ela saiu do ~/.claude (mesmo marcado como sem
+// validade: a chave ainda diz de quem é); sem ele, o da pasta, desde que não seja o de outra conta da fila (a pasta
+// com o login trocado não ensina nada). Conta nova, sem login nenhum, não tem o que esperar.
+function loginEsperadoDaConta(id, cfg = carregarConfig()) {
+  const guardado = lerJson(path.join(DIR_ESTADO, 'agentes', `${id}.json`), null);
+  const conta = guardado && guardado.oauthAccount;
+  const chave = (guardado && guardado.chave) || chaveDaConta(conta);
+  if (chave) {
+    return { chave, rotulo: conta ? rotuloDoLoginDaPasta({ email: conta.emailAddress, organizacao: conta.organizationName }) : null, conta: conta || null };
+  }
+  const atual = identidade(id, cfg);
+  if (!atual.chave) return null;
+  if (outrasDaFila(id, cfg).some((outra) => chavesDaConta(outra, cfg).includes(atual.chave))) return null;
+  return { chave: atual.chave, rotulo: rotuloDoLoginDaPasta(atual), conta: null };
 }
 
 // Uma notificação por conta a cada 24 h: cada sessão aberta passa por aqui, e o conserto é um login só.
@@ -734,17 +757,59 @@ async function sondarCom(credencial) {
   }
 }
 
-async function lerUso(id, { maxIdadeMs, credencial = null, chaveDoCache = id } = {}) {
+// O vigia dos agentes conferiu o token do ~/.claude e ele é de uma conta fora da fila (`foraDaFila`). Só vale para a
+// principal com o slot padrão: com CLAUDE_AUTO_SLOT_DIR, o ~/.claude não é o slot de ninguém.
+function slotComLoginDeFora(id, cfg = carregarConfig()) {
+  if (process.env.CLAUDE_AUTO_SLOT_DIR || !usaDirPadrao(id, cfg)) return false;
+  const visto = (lerJson(path.join(DIR_ESTADO, 'agentes.json'), {}) || {}).contaRealDoSlot;
+  return Boolean(visto && visto.foraDaFila);
+}
+
+// Um aviso por conta a cada 24 h quando a pasta dela (ou o ~/.claude, para a principal) tem o login de outra conta. O
+// painel mostra "login trocado" na linha, mas uma linha vermelha passa despercebida por dias (17 a 21/12/2026); o
+// conserto é um login só, pelo botão Autorizar da linha ou em Contas e logins.
+function avisarLoginDeOutraConta(id, login, cfg = carregarConfig()) {
+  const arquivo = path.join(DIR_ESTADO, 'avisos.json');
+  const chave = `login-de-outra-conta ${id}`;
+  let avisar = false;
+  try {
+    atualizarJson(arquivo, (avisos) => {
+      if (Date.now() - (avisos[chave] || 0) < INTERVALO_DO_AVISO_DE_LOGIN_MS) return null;
+      avisar = true;
+      return { ...avisos, [chave]: Date.now() };
+    });
+  } catch {}
+  if (!avisar) return false;
+  const onde = login ? rotuloDoLoginDaPasta(login) || login.chave : 'an account outside the queue';
+  log(`login: ${id} está com o login de ${onde}; fica fora da troca até ser autorizada de novo`);
+  notificar(`Claude: ${nomeDaConta(id, cfg)} has the wrong login`, `It is signed in to ${onde}. Click Authorize on its row in the Monitor and pick the right organization.`);
+  return true;
+}
+
+async function lerUso(id, { maxIdadeMs, credencial: dada = null, chaveDoCache = id } = {}) {
+  let credencial = dada;
   const cfg = carregarConfig();
   const limite = maxIdadeMs ?? cfg.cacheUsoSegundos * 1000;
   const anterior = lerJson(ARQ_USO, {})[chaveDoCache];
   // Com o login de outra conta da fila na pasta, o token dela leria os números da outra com o nome desta, e uma
   // leitura guardada desde a troca também é dela: nem sonda, nem cache, nem os números de antes.
-  const cruzada = !credencial && loginDeOutraContaDaFila(id, cfg);
+  const daFila = !credencial && loginDeOutraContaDaFila(id, cfg);
+  if (daFila) avisarLoginDeOutraConta(id, daFila, cfg);
+  // O ~/.claude com o login de uma conta fora da fila (conferido pelo token): a principal é lida pela pasta própria,
+  // se ali houver o login dela, e senão fica sem números, em vez de mostrar os da outra conta com o nome dela.
+  const deFora = !credencial && !daFila && slotComLoginDeFora(id, cfg);
+  if (deFora) {
+    const propria = await credencialDaPastaPropria(id, cfg);
+    if (propria) credencial = propria.credencial;
+    else avisarLoginDeOutraConta(id, null, cfg);
+  }
+  const cruzada = Boolean(daFila || (deFora && !credencial));
   if (!cruzada && anterior && anterior.ok && Date.now() - anterior.verificadoEm < limite) return anterior;
   if (!cruzada && anterior && anterior.esperarAte && Date.now() < anterior.esperarAte) return anterior;
   const atual = cruzada
-    ? { ok: false, erro: 'login de outra conta da fila na pasta', semLogin: true, loginDeOutraConta: true, verificadoEm: Date.now() }
+    ? daFila
+      ? { ok: false, erro: 'login de outra conta da fila na pasta', semLogin: true, loginDeOutraConta: true, verificadoEm: Date.now() }
+      : { ok: false, erro: 'login de uma conta fora da fila no ~/.claude', semLogin: true, loginDeOutraConta: true, verificadoEm: Date.now() }
     : await sondar(id, cfg, credencial);
   if (!atual.ok && !cruzada && anterior && anterior.uso) {
     atual.uso = anterior.uso;
@@ -756,7 +821,7 @@ async function lerUso(id, { maxIdadeMs, credencial = null, chaveDoCache = id } =
     escreverJson(ARQ_USO, cache);
   } catch {}
   // Só a leitura da própria pasta fala da conta que a marca tirou da fila; a do login dos agentes é de outra credencial.
-  if (atual.ok && !credencial && chaveDoCache === id) {
+  if (atual.ok && !dada && chaveDoCache === id) {
     try {
       revisarMarca(id, atual);
     } catch {}
@@ -1190,6 +1255,8 @@ module.exports = {
   loginProprioDeOutraConta,
   loginDeOutraContaDaFila,
   conflitoDoLogin,
+  loginEsperadoDaConta,
+  slotComLoginDeFora,
   esquecerLoginProprio,
   dirPropria,
   contaDoDirPadrao,

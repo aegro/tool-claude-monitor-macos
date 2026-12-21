@@ -49,6 +49,25 @@ struct CrossedLoginTests {
         for id in ["aegro", "max", "compare"] { #expect(try crossed(id, config, saved) == nil) }
     }
 
+    @Test func slotComLoginDeForaDaFilaSóVaiPeloQueOVigiaConferiu() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("slot-fora-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        #expect(!AccountRouter.slotLoginOutsideQueue(stateDirectory: root))
+        try Data(#"{"contaRealDoSlot":{"impressao":"x","conta":"max","em":1}}"#.utf8).write(to: root.appendingPathComponent("agentes.json"))
+        #expect(!AccountRouter.slotLoginOutsideQueue(stateDirectory: root))
+        try Data(#"{"contaRealDoSlot":{"impressao":"x","conta":null,"foraDaFila":true,"em":1}}"#.utf8).write(to: root.appendingPathComponent("agentes.json"))
+        #expect(AccountRouter.slotLoginOutsideQueue(stateDirectory: root))
+    }
+
+    @Test func loginEsperadoÉOGuardadoMesmoComAPastaTrocada() throws {
+        let (config, saved) = try scene(["aegro": "max", "max": "max", "compare": "compare"])
+        let aegro = try #require(config.accounts.first { $0.id == "aegro" })
+        #expect(AccountRouter.expectedLogin(for: aegro, config: config, in: saved)?.key == "u-thomas:o-aegro")
+        // Without the saved login, the crossed folder says nothing about who the account is.
+        try FileManager.default.removeItem(at: saved.appendingPathComponent("aegro.json"))
+        #expect(AccountRouter.expectedLogin(for: aegro, config: config, in: saved) == nil)
+    }
+
     @Test func loginQueNãoÉDeNinguémDaFilaNãoProvaNada() {
         #expect(AccountRouter.resolveCrossedLogin(found: "u:novo", own: "u:velho", saved: [("b", "u:b")], current: [("b", "u:b")]) == nil)
         // Without a saved login of its own, the account has nothing to be compared to.
@@ -68,7 +87,7 @@ struct CrossedLoginTests {
         #expect(items.map(\.id) == ["conta.aegro.trocado"])
         let item = try #require(items.first)
         #expect(item.title == "Thomas (Aegro): login de outra conta")
-        #expect(item.detail.contains("login da Thomas (Ultra)"))
+        #expect(item.detail.contains("login de Thomas (Ultra)"))
         #expect(item.action == .reauthorize(account: "aegro", agents: false))
     }
 }

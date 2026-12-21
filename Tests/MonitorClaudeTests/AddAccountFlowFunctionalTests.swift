@@ -32,6 +32,7 @@ struct AddAccountFlowFunctionalTests {
         unsetenv("FAKE_ADD_FAIL")
         unsetenv("FAKE_ADD_DELAY")
         unsetenv("FAKE_LOGIN_CONFLICT")
+        unsetenv("FAKE_LOGIN_WRONG_ORG")
         unsetenv("FAKE_LOGIN_EXIT")
         AddAccountFlow.manualAfter = 5
     }
@@ -245,6 +246,30 @@ struct AddAccountFlowFunctionalTests {
         #expect(flow.step == .authorize)
     }
 
+    @Test func loginEmOutraOrganizacaoDizQuemDeviaSerEVoltaAoMesmoPasso() async throws {
+        // 17/12/2026: o login de uma conta da fila caiu em outra organização do mesmo e-mail. O roteador recusa, e a
+        // tela diz em que organização entrar, com a janela anônima como padrão.
+        setenv("FAKE_LOGIN_WRONG_ORG", "1", 1)
+        for agents in [false, true] {
+            let account = try #require(AccountRouter.loadConfig()?.accounts.first { $0.id == "principal" })
+            let flow = AddAccountFlow(reauthorize: account, agents: agents)
+            flow.openHandler = { _, _ in }
+            if AddAccountFlow.privateBrowser != nil { #expect(flow.incognito) }
+            if agents { flow.authorizeAgents(incognito: false) } else { await flow.authorize(incognito: false) }
+            try touch("callback")
+            #expect(await until { flow.step == .connected })
+            #expect(flow.wrongOrganization)
+            #expect(flow.loginRefused)
+            #expect(flow.duplicateOf == nil)
+            #expect(flow.expected?.organizationName == "Org Certa")
+            #expect(flow.identity?.organizationName == "Nova")
+            flow.retryLogin()
+            #expect(flow.step == (agents ? .agents : .authorize))
+            #expect(!flow.wrongOrganization)
+            try? FileManager.default.removeItem(at: base.appendingPathComponent("callback"))
+        }
+    }
+
     @Test func saida3SemLinhaDeConflitoEhLoginQueNaoTerminou() async throws {
         setenv("FAKE_LOGIN_EXIT", "3", 1)
         let flow = newFlow(opened: Box([]))
@@ -354,6 +379,11 @@ struct AddAccountFlowFunctionalTests {
     printf '{"oauthAccount": {"accountUuid": "u-nova", "organizationUuid": "o-nova", "emailAddress": "nova@exemplo.com", "organizationName": "Nova", "organizationType": "claude_max"}}' > "$home/$id/.claude.json"
     echo "Login successful."
     if [ -n "$FAKE_LOGIN_EXIT" ]; then echo "OAuth error: something" >&2; exit "$FAKE_LOGIN_EXIT"; fi
+    if [ -n "$FAKE_LOGIN_WRONG_ORG" ]; then
+      printf 'conflict: {"account":null,"accountUuid":"u-nova","organizationUuid":"o-nova","emailAddress":"nova@exemplo.com","organizationName":"Nova","expected":{"emailAddress":"thomas@exemplo.com","organizationName":"Org Certa","organizationUuid":"o-certa"}}\n'
+      echo "claude-accounts: this sign-in went to nova@exemplo.com, Nova, but $id is thomas@exemplo.com, Org Certa; signed out of it." >&2
+      exit 3
+    fi
     if [ -n "$FAKE_LOGIN_CONFLICT" ]; then
       printf 'conflict: {"account":"%s","accountUuid":"u-nova","organizationUuid":"o-nova","emailAddress":"nova@exemplo.com","organizationName":"Nova"}\n' "$FAKE_LOGIN_CONFLICT"
       echo "claude-accounts: this sign-in went to nova@exemplo.com, Nova, which is $FAKE_LOGIN_CONFLICT; signed out of it." >&2

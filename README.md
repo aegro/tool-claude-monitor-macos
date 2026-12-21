@@ -79,7 +79,7 @@ Para quem tem mais de uma conta do Claude: o Monitor acompanha todas e, com a tr
 
 ### Configurar
 
-1. Em **Contas e logins…**, clique **Adicionar conta**. O assistente sugere as contas que você já usou neste Mac, abre o login do Claude no navegador ou numa janela anônima (para quando o navegador já está logado em outra conta), mostra quem entrou e avisa se for a mesma conta e organização de outra que já está na fila. A conta só entra na fila no **Concluir**: fechar o assistente antes disso, de qualquer jeito, não deixa conta para trás.
+1. Em **Contas e logins…**, clique **Adicionar conta**. O assistente sugere as contas que você já usou neste Mac, abre o login do Claude no navegador ou numa janela anônima (para quando o navegador já está logado em outra conta), mostra quem entrou e avisa se for a mesma conta e organização de outra que já está na fila. Para autorizar de novo uma conta que já existe, o assistente diz com que e-mail e organização entrar, abre a janela anônima por padrão (assim a página pergunta a organização em vez de usar a do navegador) e recusa o login que cair em outra organização. Uma conta com o login errado ou sem login mostra o botão de autorizar na própria linha do painel. A conta só entra na fila no **Concluir**: fechar o assistente antes disso, de qualquer jeito, não deixa conta para trás.
 2. Se você usa o `claude agents`, autorize também os agentes: é uma segunda autorização, da mesma conta.
 3. Escolha o lugar na fila: na rota ou na reserva.
 4. Em **Ajustes → Integrações** (dentro do painel), ligue onde a troca vale:

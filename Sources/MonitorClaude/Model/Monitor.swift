@@ -253,7 +253,7 @@ final class Monitor: ObservableObject {
                     hasLogin: router.available.contains(account.id),
                     agentsLoginWorks: (bgSessions > 0 && !isSlot) ? router.agentsLogins.contains(account.id) : nil,
                     keychainRefused: router.keychainRefused.contains(account.id),
-                    loginOf: router.crossedLogins[account.id].map { router.label(for: $0.owner) }))
+                    loginOf: router.crossedLogins[account.id].map { $0.owner.map { router.label(for: $0) } ?? AccountRouter.outsideQueueOwner }))
             }
         }
         access = AccessBuilder.build(.init(
@@ -1060,7 +1060,7 @@ final class Monitor: ObservableObject {
                 refresh: router.refreshes[account.id],
                 renewable: !account.usesDefaultDirectory,
                 loginRefused: router.keychainRefused.contains(account.id),
-                loginOf: router.crossedLogins[account.id].map { router.label(for: $0.owner) })
+                loginOf: router.crossedLogins[account.id].map { $0.owner.map { router.label(for: $0) } ?? AccountRouter.outsideQueueOwner })
         }
         return AccountQueue(entries: entries, strategy: router.config.strategy, enabled: router.config.enabled,
                             reserveBelow: router.config.reserveBelow, comfortableFrom: router.config.comfortableFrom,

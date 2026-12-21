@@ -19,6 +19,7 @@ const AJUDA = `claude-accounts: Claude Code accounts for claude-auto
   login <id>                   log the account in (opens the browser)
   login <id> --own-folder      log in the folder where the ~/.claude account's VS Code sessions open
   login <id> --agents          separate login used by claude agents when this account takes over
+  login <id> ... --new-org     accept a login in another organization than the account had (it changed hands)
   agents [use <id>]            which account the background agents run on; switch it by hand
   sync                         redo links and copy MCP servers and project trust
   switches [-n N]              latest recorded switches
@@ -129,7 +130,10 @@ function avisarDuplicadas() {
   }
 }
 
-function entrarParaAgentes(id, args) {
+function entrarParaAgentes(id, argumentos) {
+  const cfg = contas.carregarConfig();
+  const esperada = argumentos.includes('--new-org') ? null : contas.loginEsperadoDaConta(id, cfg);
+  const args = argumentos.filter((a) => a !== '--new-org');
   fs.mkdirSync(contas.DIR_CONTAS, { recursive: true });
   const dir = fs.mkdtempSync(path.join(contas.DIR_CONTAS, `.login-agentes-${id}-`));
   contas.escreverJson(path.join(dir, '.claude.json'), { hasCompletedOnboarding: true });
@@ -139,6 +143,16 @@ function entrarParaAgentes(id, args) {
   filho.on('exit', async (codigo) => {
     try {
       if (codigo !== 0) throw new Error('login cancelled');
+      // O login dos agentes passa pela mesma conferência do login do terminal: guardado na conta errada, ele entraria
+      // no ~/.claude numa troca e os agentes gastariam uma organização com o nome da outra.
+      const conflito = contas.conflitoDoLogin(id, dir, cfg, esperada);
+      if (conflito) {
+        await agentes.apagarItem(contas.servicoDoDir(dir));
+        console.log(`conflict: ${JSON.stringify(linhaDoConflito(conflito))}`);
+        process.stderr.write(`claude-accounts: ${conflito.texto}; the agents login was not kept. Run claude-accounts login ${id} --agents again and pick the right organization on the sign-in page.\n`);
+        process.exitCode = SAIDA_LOGIN_DE_OUTRA_CONTA;
+        return;
+      }
       const conta = await agentes.guardarLoginDoDir(id, dir);
       console.log(`agents login for ${id}: ${conta.emailAddress || 'unknown'}`);
       const esperado = contas.identidade(id).email;
@@ -193,7 +207,9 @@ async function statusDosAgentes() {
 function entrar(id, args) {
   const cfg = contas.carregarConfig();
   const naPropria = args.includes('--own-folder');
-  const resto = args.filter((a) => a !== '--own-folder');
+  // Lido antes do login, que regrava a pasta: quem a conta era.
+  const esperada = args.includes('--new-org') ? null : contas.loginEsperadoDaConta(id, cfg);
+  const resto = args.filter((a) => a !== '--own-folder' && a !== '--new-org');
   const env = naPropria && contas.usaDirPadrao(id, cfg)
     ? { ...process.env, CLAUDE_AUTO_CONTA: id, CLAUDE_CONFIG_DIR: contas.dirPropria(id, cfg) }
     : contas.envDaConta(id, process.env, cfg);
@@ -203,7 +219,7 @@ function entrar(id, args) {
   filho.on('exit', (codigo) => {
     if (codigo !== 0) process.exit(codigo ?? 1);
     const dir = env.CLAUDE_CONFIG_DIR || contas.DIR_PRINCIPAL;
-    const conflito = contas.conflitoDoLogin(id, dir);
+    const conflito = contas.conflitoDoLogin(id, dir, contas.carregarConfig(), esperada);
     if (!conflito) {
       console.log(`${id} is logged in as ${contas.rotuloDoLoginDaPasta(contas.loginDaPasta(dir)) || 'unknown'}`);
       if (contas.liberarSeMotivo(id, ['auth'], 'login refeito')) console.log(`${id} is back in the queue`);
@@ -213,7 +229,7 @@ function entrar(id, args) {
     const refazer = naPropria ? contas.comandoParaRefazerLoginProprio(id) : `claude-accounts login ${id}`;
     // A linha `conflict:` é para o assistente do Monitor, que mostra quem entrou e a conta repetida e oferece autorizar
     // de novo. Ela sai antes do logout, que apaga o login do .claude.json da pasta.
-    console.log(`conflict: ${JSON.stringify({ account: conflito.outra, ...(conflito.login.conta || {}) })}`);
+    console.log(`conflict: ${JSON.stringify(linhaDoConflito(conflito))}`);
     const fim = () => {
       process.stderr.write(`claude-accounts: ${conflito.texto}; ${env.CLAUDE_CONFIG_DIR ? 'signed out of it. ' : ''}Run ${refazer} again and pick the right organization on the sign-in page.\n`);
       process.exit(SAIDA_LOGIN_DE_OUTRA_CONTA);
@@ -221,6 +237,17 @@ function entrar(id, args) {
     if (!env.CLAUDE_CONFIG_DIR) return fim();
     spawn(contas.resolverClaude(), ['auth', 'logout'], { env, stdio: 'ignore' }).on('exit', fim).on('error', fim);
   });
+}
+
+// A linha `conflict:` que o assistente do Monitor lê: a conta da fila de quem é o login (ou null), quem entrou, e, quando
+// a conta tinha um login conhecido, qual era (`expected`), para dizer em que organização entrar.
+function linhaDoConflito(conflito) {
+  const esperada = conflito.esperada && conflito.esperada.conta;
+  return {
+    account: conflito.outra,
+    ...(conflito.login.conta || {}),
+    ...(esperada ? { expected: { emailAddress: esperada.emailAddress || null, organizationName: esperada.organizationName || null, organizationUuid: esperada.organizationUuid || null } } : {}),
+  };
 }
 
 function ligar(ativo) {

@@ -140,7 +140,8 @@ struct AccountsPane: View {
                    draggable: !queue.isSingle, expanded: expanded == entry.id,
                    pinned: queue.enabled && queue.pinned == entry.id,
                    bgAgents: queue.agentsRunning,
-                   monitor: monitor) {
+                   monitor: monitor,
+                   reauthorize: { monitor.startReauthorize(entry.id, agents: false); openSettings() }) {
             withAnimation(.easeOut(duration: 0.15)) { expanded = expanded == entry.id ? nil : entry.id }
         }
         .opacity(dragging == entry.id ? 0.45 : 1)
@@ -376,6 +377,8 @@ struct AccountRow: View {
     let pinned: Bool
     let bgAgents: Bool
     let monitor: Monitor
+    /// Opens the assistant on this account's login: offered right on the row when the login is wrong or missing.
+    var reauthorize: (() -> Void)? = nil
     var toggle: () -> Void
 
     @State private var hovering = false
@@ -436,6 +439,14 @@ struct AccountRow: View {
                         .foregroundStyle(exhausted || !entry.hasLogin ? Ink.alarm : Color.secondary.opacity(0.85))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                    // A wrong or missing login is fixed by one sign-in: the button sits on the row, not two windows
+                    // away. From 17 to 21/12/2026 a folder kept another account's login with only a red line saying so.
+                    if !entry.hasLogin, !entry.loginRefused, let reauthorize {
+                        Button(entry.loginOf != nil ? "Autorizar com o login certo…" : "Autorizar…", action: reauthorize)
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .tint(Ink.alarm)
+                    }
                 }
             }
             .padding(.vertical, 9)
@@ -488,9 +499,9 @@ struct AccountRow: View {
         // Set aside, the line is only when it comes back (or what to do): the renewal that frees it is that same
         // time, and "semana renova ter 12:00" after "volta ter 10/11 às 12:00" said it twice.
         if let until = entry.exhaustedUntil, until > now { return entry.asideLine(until: until, now: now) }
-        if !entry.hasLogin, let owner = entry.loginOf { return "a pasta tem o login da \(owner): autorize de novo em Contas e logins" }
+        if !entry.hasLogin, let owner = entry.loginOf { return "está com o login de \(owner): os números dela param até autorizar de novo" }
         if !entry.hasLogin, entry.loginRefused { return "o macOS não liberou o login: Ler de novo em Acessos" }
-        if !entry.hasLogin { return "sem login: autorize de novo em Contas e logins" }
+        if !entry.hasLogin { return "sem login: a troca não usa esta conta até autorizar" }
         var parts = [renewals(now: now)]
         // Numbers this old say so, and why when the reason is known.
         if let at = entry.snapshot?.fetchedAt, Date().timeIntervalSince(at) > 15 * 60 {

@@ -1158,13 +1158,22 @@ async function identificarContaDoSlot(texto, estado, cfg, voltouDoVazio, agora =
   if (loginVencido(texto)) return undefined;
   const conferido = await conferirLogin(texto);
   if (conferido.valido !== true) {
-    estado.contaRealDoSlot = { impressao, em: agora };
+    // Uma conferência sem resposta não desfaz o que a anterior provou do mesmo login.
+    const deFora = visto && visto.impressao === impressao && visto.foraDaFila;
+    estado.contaRealDoSlot = deFora ? { impressao, em: agora, foraDaFila: true } : { impressao, em: agora };
     return undefined;
   }
   const mostrada = contaMostradaNoSlot(cfg);
   let conta = contaDaChave(conferido.chave, cfg);
   if (!conta && principalSemIdentidadeGuardada(cfg) === mostrada) conta = mostrada;
+  const deForaAntes = Boolean(visto && visto.foraDaFila);
   estado.contaRealDoSlot = { impressao, conta, em: agora };
+  // Conferido pelo token e de nenhuma conta da fila: a principal deixa de ser lida por este login (contas.lerUso), e a
+  // leitura guardada dela, feita com ele, sai.
+  if (!conta) {
+    estado.contaRealDoSlot.foraDaFila = true;
+    if (!deForaAntes && SLOT_PADRAO) contas.esquecerUso(contas.carregarConfig().principal);
+  }
   const par = `${conta}|${mostrada}`;
   if (conta !== mostrada) {
     // Another queue account in the default slot becomes the principal right after (seguirContaDoSlot), and that
@@ -1357,6 +1366,7 @@ module.exports = {
   trocarSlot,
   trocarParaAPrimeiraQueServe,
   guardarLoginDoDir,
+  apagarItem,
   servicoDoDir,
   envDoSlot,
   listarAgentes,

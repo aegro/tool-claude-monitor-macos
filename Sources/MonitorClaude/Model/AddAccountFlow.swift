@@ -34,6 +34,11 @@ final class AddAccountFlow: ObservableObject, Identifiable {
     @Published private(set) var accountId: String?
     @Published private(set) var identity: AccountIdentity?
     @Published private(set) var duplicateOf: String?
+    /// Who the account being authorized again should be (its e-mail and organization), shown before the sign-in so
+    /// the right organization gets picked; nil for a new account.
+    @Published private(set) var expected: AccountIdentity?
+    /// The sign-in went to another organization than the account's, one of no queue account (the router refused it).
+    @Published private(set) var wrongOrganization = false
     @Published private(set) var loginURL: URL?
     /// The page that opened ends on a code to paste here (the manual sign-in): the automatic one never arrived.
     @Published private(set) var needsCode = false
@@ -60,6 +65,12 @@ final class AddAccountFlow: ObservableObject, Identifiable {
     /// Bumped by every start and stop, so whatever a stopped login reports when it finally exits is ignored
     /// instead of landing on the attempt that replaced it.
     private var attempt = 0
+    /// The last sign-in was the agents' one: trying again goes back to that step.
+    private var lastWasAgents = false
+    /// The account lives in ~/.claude: a refused sign-in stays there (it is the terminal's and the agents' login).
+    private(set) var inDefaultFolder = false
+    /// The next sign-in takes another organization than the account had (`--new-org`): the person said it changed.
+    private var acceptNewOrganization = false
     var onFinish: (() -> Void)?
     /// Replaces the browser, for tests: receives the address and whether a private window was asked for.
     var openHandler: ((URL, Bool) -> Void)?
@@ -81,7 +92,17 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         name = account.label
         monogram = account.monogram
         step = agents ? .agents : .authorize
+        inDefaultFolder = account.usesDefaultDirectory
+        if let config = AccountRouter.loadConfig() {
+            expected = AccountRouter.expectedLogin(for: account, config: config)
+        }
+        // Authorizing an account again almost always means the browser is signed in to another organization of the
+        // same e-mail: the private window is the default, so the sign-in page asks which organization.
+        incognito = AddAccountFlow.privateBrowser != nil
     }
+
+    /// True while the screen shows a sign-in that cannot stay (another queue account's, or another organization).
+    var loginRefused: Bool { duplicateOf != nil || wrongOrganization }
 
     // MARK: suggestions
 
@@ -174,10 +195,18 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         step = !existing || agentsRunning > 0 || AccountRouter.loadConfig()?.hasExtraAccounts == true ? .agents : .place
     }
 
+    /// The account really moved to the organization it just signed in to: sign in again, accepting it this time.
+    func acceptOrganizationChange() {
+        acceptNewOrganization = true
+        expected = nil
+        retryLogin()
+    }
+
     func retryLogin() {
         duplicateOf = nil
+        wrongOrganization = false
         identity = nil
-        step = .authorize
+        step = lastWasAgents ? .agents : .authorize
         phase = .idle
     }
 
@@ -242,7 +271,7 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         urlFile = file
         let process = Process()
         process.executableURL = command
-        process.arguments = agents ? ["login", id, "--agents"] : ["login", id]
+        process.arguments = (agents ? ["login", id, "--agents"] : ["login", id]) + (acceptNewOrganization ? ["--new-org"] : [])
         var env = ProcessInfo.processInfo.environment
         if let opener = Self.browserCapture() {
             env["BROWSER"] = opener.path
@@ -355,15 +384,22 @@ final class AddAccountFlow: ObservableObject, Identifiable {
         needsCode = false
         if let file = urlFile { try? FileManager.default.removeItem(at: file) }
         urlFile = nil
-        if status == Self.loginOfAnotherAccount, !agents, let conflict = Self.conflict(in: transcript) {
-            // The sign-in went through, but to another account of the queue, and the router took it back (signed the
-            // folder out, or, in ~/.claude, left it there with the error): the same screen as a duplicate caught
-            // here, with who signed in and "Autorizar de novo".
+        lastWasAgents = agents
+        if status == Self.loginOfAnotherAccount, let conflict = Self.conflict(in: transcript) {
+            // The sign-in went through, but to another account of the queue or to another organization than the
+            // account's, and the router took it back (signed the folder out, did not keep the agents login, or, in
+            // ~/.claude, left it there with the error): a screen with who signed in, who it should be, and
+            // "Autorizar de novo".
             phase = .idle
             identity = conflict.identity
-            duplicateOf = conflict.account.flatMap { other in
-                AccountRouter.loadConfig()?.accounts.first(where: { $0.id == other })?.label ?? other
-            } ?? "outra conta da fila"
+            if let should = Self.expectedLogin(in: transcript) { expected = should }
+            if conflict.account == nil, expected != nil {
+                wrongOrganization = true
+            } else {
+                duplicateOf = conflict.account.flatMap { other in
+                    AccountRouter.loadConfig()?.accounts.first(where: { $0.id == other })?.label ?? other
+                } ?? "outra conta da fila"
+            }
             step = .connected
             return
         }
@@ -441,6 +477,22 @@ final class AddAccountFlow: ObservableObject, Identifiable {
                                 organizationType: fields["organizationType"] as? String)
             }
             return (fields["account"] as? String, identity)
+        }
+        return nil
+    }
+
+    /// Who the account should have signed in as, from the `expected` field of the router's `conflict:` line.
+    static func expectedLogin(in transcript: String) -> AccountIdentity? {
+        for line in transcript.split(whereSeparator: \.isNewline).reversed() {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("conflict: ") else { continue }
+            guard let object = try? JSONSerialization.jsonObject(with: Data(text.dropFirst("conflict: ".count).utf8)),
+                  let fields = (object as? [String: Any])?["expected"] as? [String: Any]
+            else { return nil }
+            return AccountIdentity(accountUuid: "", organizationUuid: fields["organizationUuid"] as? String,
+                                   email: fields["emailAddress"] as? String,
+                                   organizationName: fields["organizationName"] as? String,
+                                   displayName: nil, organizationType: nil)
         }
         return nil
     }
@@ -616,6 +668,14 @@ extension AddAccountFlow {
                                             email: "thomas@aegro.com.br",
                                             organizationName: "thomas@aegro.com.br's Organization",
                                             displayName: "Thomas", organizationType: "claude_max")
+        }
+        // MONITOR_PREVIEW_EXPECTED=1: an account being authorized again, with who it should be (and, on "connected",
+        // a sign-in that went to another organization), for screenshots of those screens.
+        if ProcessInfo.processInfo.environment["MONITOR_PREVIEW_EXPECTED"] == "1" {
+            flow.expected = AccountIdentity(accountUuid: "exemplo", organizationUuid: "aegro", email: "thomas@aegro.com.br",
+                                            organizationName: "Aegro", displayName: nil, organizationType: nil)
+            flow.incognito = privateBrowser != nil
+            if step == .connected { flow.wrongOrganization = true }
         }
         return flow
     }
